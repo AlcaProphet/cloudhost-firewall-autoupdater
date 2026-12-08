@@ -252,6 +252,10 @@ export interface DryRunSite {
   data_complete: boolean
   reasons: string[]
   protected_cidrs: string[]
+  error?: string
+  observed_at?: string | null
+  data_source?: '' | 'cache' | 'query'
+  reused?: boolean
 }
 
 export interface DryRunExecutionUnit {
@@ -277,11 +281,22 @@ export interface DryRunExecutionUnit {
   compression?: DryRunCompression
 }
 
+export interface DryRunSimulation {
+  mode: 'current' | 'assumed_edgeone' | 'skipped_no_valid_binding'
+  actual_edgeone_enabled: boolean
+  assumed_edgeone_enabled: boolean
+  dns_source: 'current'
+  reason: '' | 'configured_edgeone_binding' | 'no_valid_edgeone_binding'
+  configured_sites: number
+  valid_bindings: number
+}
+
 export interface DryRunResponse {
   results: DryRunResult[]
   warnings: string[]
   preflight: DryRunPreflight
   execution_units: DryRunExecutionUnit[]
+  simulation?: DryRunSimulation | null
 }
 
 export interface EdgeOneSiteStatus {

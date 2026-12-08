@@ -27,6 +27,7 @@ function mount() {
     new Script(js.outputText).runInNewContext({ module, exports: module.exports, require: dependencies, Error, Date: ClockDate, AbortController, setTimeout, clearTimeout,
       fetch: (url, options) => {
         assert.equal(url, '/api/sync/dryrun'); assert.equal(options.method, 'POST')
+        assert.equal(options.body, undefined)
         calls++; return active.promise
       } })
     return module.exports
@@ -168,6 +169,103 @@ test('正常目标保留待新增明细/统计；真实零变更仍显示目标�
   assert.equal(e.inspect().statistics.find(s => s.label === '待新增').value, 0)
   assert.equal(e.inspect().kinds.includes('NCard'), true); assert.equal(e.inspect().alerts.includes('success'), false)
 })
+
+const assumedWarning = 'EdgeOne 当前关闭，本次按启用模拟'
+const assumedSimulation = {
+  mode: 'assumed_edgeone', actual_edgeone_enabled: false, assumed_edgeone_enabled: true,
+  dns_source: 'current', reason: 'configured_edgeone_binding', configured_sites: 1, valid_bindings: 1,
+}
+const site = extra => ({
+  zone_id: 'zone-a', target_ids: [7], current_version: 'v1', pending_version: '',
+  data_complete: true, reasons: [], protected_cidrs: [],
+  observed_at: '2026-12-08T08:00:00Z', data_source: 'cache', reused: true, ...extra,
+})
+const executionUnit = extra => ({
+  target_key: 'fixture', target_ids: [7], provider: 'tc_cvm(sg-fixture)', sites: [site()],
+  rules_read: 4, current_rule_count: 4, planned_add: 0, transition_peak: 4,
+  limit: 100, limit_source: 'cvm_ingress_100', coverage_ready: true, data_complete: true,
+  cleanup_candidates: [], cleanup_deletable: [], cleanup_protected: [], conflicts: [], error: '', ...extra,
+})
+
+test('假设启用显示只读口径、缓存观测时间和真实零新增；重跑清除旧标识', async () => {
+  const e = mount(), p = e.start()
+  e.respond({
+    results: [target({ domains: [], edgeone_sites: ['zone-a'] })], warnings: [assumedWarning],
+    simulation: assumedSimulation, execution_units: [executionUnit()],
+  })
+  await p
+  const out = e.inspect()
+  for (const text of [assumedWarning, 'DNS 沿用当前设置', '不会修改实际开关', 'zone-a', '正式缓存', '观测于', '数据完整']) {
+    assert(out.text.includes(text), out.text)
+  }
+  assert.equal(out.statistics.find(s => s.label === '待新增').value, 0)
+  assert.doesNotMatch(out.text, /数据不足|无适用规则/)
+  const retry = e.start()
+  assert.equal(e.state.simulation.value, null)
+  assert.doesNotMatch(e.inspect().text, /实际开关保持|本次按启用模拟/)
+  e.respond(empty); await retry
+  assert.doesNotMatch(e.inspect().text, /本次按启用模拟/)
+})
+
+test('假设启用的双源重叠标记预检阻断，同时保留规划新增和清理候选', async () => {
+  const e = mount(), p = e.start()
+  const rule = { protocol: 'TCP', port: '443', cidr: '198.51.100.0/24' }
+  e.respond({
+    results: [target({ edgeone_sites: ['zone-a'], to_add: [rule] })], warnings: [assumedWarning],
+    simulation: assumedSimulation,
+    execution_units: [executionUnit({ planned_add: 2, transition_peak: 6, cleanup_candidates: [rule], cleanup_deletable: [rule] })],
+    preflight: {
+      state: 'overlap', dns_complete: true, edgeone_complete: true, known_conflict: true, protected_cidrs: [], error: '',
+      conflict: { dns_name: 'probe.invalid', dns_address: '203.0.113.10', edgeone_prefix: '203.0.113.0/24', zone_id: 'zone-a' },
+    },
+  })
+  await p
+  const out = e.inspect()
+  assert.match(out.text, /本次预检阻断 DNS 与 EdgeOne.*203\.0\.113\.10.*以下规划明细仅供参考/)
+  assert.equal(out.statistics.find(s => s.label === '待新增').value, 2)
+  assert.equal(out.statistics.find(s => s.label === '清理候选').value, 1)
+  assert.match(out.text, /满足安全门后可清理\s+1/)
+  assert(out.tables.some(rows => rows.some(row => row.cidr === rule.cidr)))
+})
+
+test('假设启用但站点查询失败显示数据不足和原因，零新增显示未知', async () => {
+  const e = mount(), p = e.start()
+  e.respond({
+    results: [target({ domains: [], edgeone_sites: ['zone-a'] })], warnings: [assumedWarning],
+    simulation: assumedSimulation, execution_units: [executionUnit({
+      data_complete: false,
+      sites: [site({
+        observed_at: null, data_source: 'query', reused: false,
+        data_complete: false, reasons: ['snapshot_unavailable'], error: 'TEO 查询失败',
+      })],
+    })],
+  })
+  await p
+  const out = e.inspect()
+  assert.match(out.text, /目标数据不足/)
+  assert.match(out.text, /无法读取回源网段.*本次查询.*TEO 查询失败/)
+  assert.doesNotMatch(out.text, /观测于|无适用规则/)
+  assert.equal(out.statistics.find(s => s.label === '待新增').value, '未知')
+})
+
+test('有站点但无有效绑定，与无站点的目标空态区分', async () => {
+  const e = mount(), p = e.start()
+  e.respond({
+    results: [target({ domains: [] })],
+    warnings: ['已配置 1 个 EdgeOne 站点，但没有有效绑定，本次未模拟 EdgeOne'],
+    simulation: {
+      ...assumedSimulation, mode: 'skipped_no_valid_binding', assumed_edgeone_enabled: false,
+      reason: 'no_valid_edgeone_binding', valid_bindings: 0,
+    },
+  })
+  await p
+  const out = e.inspect()
+  assert.match(out.text, /没有有效绑定.*本次未模拟 EdgeOne/)
+  assert.match(out.text, /此目标未参与本次模拟/)
+  assert.doesNotMatch(out.text, /无适用规则|正式同步将跳过/)
+  assert.equal(out.tables.length, 0)
+})
+
 for (const reason of [null, new Error('')]) {
   test(`非标准失败 ${reason === null ? 'null' : '空 message'} 使用稳定原因并释放 loading`, async () => {
     const e = mount(), p = e.start(); e.reject(reason); await p

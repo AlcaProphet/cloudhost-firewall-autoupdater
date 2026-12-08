@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -1052,6 +1053,7 @@ type DryRunResponse struct {
 	Warnings       []string              `json:"warnings"`
 	Preflight      DryRunPreflight       `json:"preflight"`
 	ExecutionUnits []DryRunExecutionUnit `json:"execution_units"`
+	Simulation     *DryRunSimulation     `json:"simulation"`
 }
 
 // DryRunResult 目标级试运行结果（Issue7 §7.1）。
@@ -1123,6 +1125,16 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 	if state == nil {
 		resp.Warnings = append(resp.Warnings, "运行时状态尚未就绪")
 		return resp, nil
+	}
+	state, resp.Simulation = dryRunPreviewState(state)
+	switch resp.Simulation.Mode {
+	case dryRunAssumedEdgeOne:
+		resp.Warnings = append(resp.Warnings, "EdgeOne 当前关闭，本次按启用模拟")
+		if skipped := resp.Simulation.ConfiguredSites - len(state.Config.EdgeOneSites); skipped > 0 {
+			resp.Warnings = append(resp.Warnings, fmt.Sprintf("另有 %d 个 EdgeOne 站点没有有效绑定，本次未纳入模拟", skipped))
+		}
+	case dryRunSkippedNoValidBinding:
+		resp.Warnings = append(resp.Warnings, fmt.Sprintf("已配置 %d 个 EdgeOne 站点，但没有有效绑定，本次未模拟 EdgeOne", resp.Simulation.ConfiguredSites))
 	}
 	if len(state.Providers) == 0 {
 		resp.Warnings = append(resp.Warnings, "暂无云资源目标，请先在云资源管理页配置")

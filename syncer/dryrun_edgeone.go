@@ -16,6 +16,79 @@ import (
 // 本文件承载 Build8 Step 12 的只读预览数据准备与 DTO，不执行任何写入。
 // 正式与模拟共用 FirstOverlap/DecideAdmission/PlanTarget；区别仅是模拟不持久化。
 
+const (
+	dryRunAssumedEdgeOne        = "assumed_edgeone"
+	dryRunSkippedNoValidBinding = "skipped_no_valid_binding"
+)
+
+// DryRunSimulation 区分实际开关与本次预览采用的假设。
+type DryRunSimulation struct {
+	Mode                  string `json:"mode"`
+	ActualEdgeOneEnabled  bool   `json:"actual_edgeone_enabled"`
+	AssumedEdgeOneEnabled bool   `json:"assumed_edgeone_enabled"`
+	DNSSource             string `json:"dns_source"`
+	Reason                string `json:"reason"`
+	ConfiguredSites       int    `json:"configured_sites"`
+	ValidBindings         int    `json:"valid_bindings"`
+}
+
+// dryRunPreviewState 只为关闭态模拟构造局部快照，沿用实际 DNS 配置与只读客户端。
+func dryRunPreviewState(state *RuntimeState) (*RuntimeState, *DryRunSimulation) {
+	configured := state.Config.EdgeOneSites
+	simulation := &DryRunSimulation{
+		Mode: "current", ActualEdgeOneEnabled: state.Config.EdgeOneEnabled,
+		DNSSource: "current", ConfiguredSites: len(configured),
+	}
+	if len(configured) == 0 {
+		return state, simulation
+	}
+
+	identityByID := make(map[int]string, len(state.Config.Targets))
+	for _, target := range state.Config.Targets {
+		identityByID[target.ID] = config.TargetIdentity(target)
+	}
+	providerIdentities := make(map[string]bool, len(state.Providers))
+	for _, p := range state.Providers {
+		if identity, ok := identityByID[p.TargetIndex()]; ok {
+			providerIdentities[identity] = true
+		}
+	}
+	var sites []config.EdgeOneSite
+	for _, configuredSite := range configured {
+		site, err := config.NormalizeEdgeOneSite(configuredSite)
+		if err != nil {
+			continue
+		}
+		bindings := make(map[string]bool, len(site.TargetIDs))
+		for _, id := range site.TargetIDs {
+			identity := identityByID[id]
+			if providerIdentities[identity] {
+				bindings[identity] = true
+			}
+		}
+		if len(bindings) > 0 {
+			sites = append(sites, site)
+			simulation.ValidBindings += len(bindings)
+		}
+	}
+	if state.Config.EdgeOneEnabled {
+		return state, simulation
+	}
+	if len(sites) == 0 {
+		simulation.Mode = dryRunSkippedNoValidBinding
+		simulation.Reason = "no_valid_edgeone_binding"
+		return state, simulation
+	}
+	simulation.Mode = dryRunAssumedEdgeOne
+	simulation.AssumedEdgeOneEnabled = true
+	simulation.Reason = "configured_edgeone_binding"
+	preview := *state
+	preview.Config = state.Config.DeepCopy()
+	preview.Config.EdgeOneEnabled = true
+	preview.Config.EdgeOneSites = sites
+	return &preview, simulation
+}
+
 // DryRunPreflight 是一次模拟预览的全局判定摘要。
 type DryRunPreflight struct {
 	State           PreflightState         `json:"state"`
@@ -38,6 +111,10 @@ type DryRunSite struct {
 	DataComplete    bool       `json:"data_complete"`
 	Reasons         []string   `json:"reasons"`
 	ProtectedCIDRs  []string   `json:"protected_cidrs"`
+	Error           string     `json:"error"`
+	ObservedAt      *time.Time `json:"observed_at"`
+	DataSource      string     `json:"data_source"`
+	Reused          bool       `json:"reused"`
 }
 
 // DryRunCompression 是一个物理 Lighthouse 实例的压缩只读预览。
@@ -230,7 +307,11 @@ func (s *Syncer) previewEdgeOneData(state *RuntimeState) map[string]edgeOneSiteD
 			snapshot, err := state.TEO.DescribeOriginACL(context.Background(), zone)
 			if err != nil {
 				data.unavailable = safeTEOErrorText(err)
+				data.queryFailed = true
 			} else {
+				if snapshot.ObservedAt.IsZero() {
+					snapshot.ObservedAt = s.now()
+				}
 				data.snapshot = snapshot
 			}
 		}
@@ -351,6 +432,21 @@ func dryRunSites(sites []config.EdgeOneSite, data map[string]edgeOneSiteData) []
 			DataComplete:   complete,
 			Reasons:        reasons,
 			ProtectedCIDRs: protectedEdgeOneCIDRStrings(item.protected),
+			Error:          item.unavailable,
+		}
+		switch {
+		case item.reused != nil:
+			entry.DataSource = "cache"
+			entry.Reused = true
+			entry.ObservedAt = copyTimePtr(&item.reused.observedAt)
+		case item.queryFailed || !item.snapshot.ObservedAt.IsZero():
+			entry.DataSource = "query"
+			if !item.snapshot.ObservedAt.IsZero() {
+				entry.ObservedAt = copyTimePtr(&item.snapshot.ObservedAt)
+			}
+		}
+		if entry.Error == "" && item.transitionReadErr != "" {
+			entry.Error = item.transitionReadErr
 		}
 		if knownVersion {
 			entry.CurrentVersion = item.snapshot.Current.Version

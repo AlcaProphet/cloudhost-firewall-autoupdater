@@ -10,8 +10,7 @@ const message = useMessage()
 let pageActive = true
 onUnmounted(() => { pageActive = false })
 
-// 模拟测试：按当前云资源目标与域名规则计算变更预览，不实际写入
-const { status, loading, results, warnings, preflight, executionUnits, error, lastFinishedAt, run } = useDryRun()
+const { status, loading, results, warnings, preflight, executionUnits, simulation, error, lastFinishedAt, run } = useDryRun()
 
 async function runDryRun() {
   if (!pageActive || loading.value) return
@@ -32,7 +31,7 @@ async function runDryRun() {
     <NSpace vertical>
       <!-- 说明文字：模拟测试语义与使用建议 -->
       <div style="font-size: 14px; color: #888; margin-bottom: 4px">
-        模拟测试按当前云资源目标与域名规则计算变更预览，不实际写入任何云防火墙规则；建议在修改目标或规则后执行，确认预期变更后再开启同步
+        模拟测试沿用当前 DNS 设置。EdgeOne 回源关闭时，已有有效绑定的站点会按启用状态模拟，并在结果中标注。模拟只读取数据，不会更改开关或云防火墙规则。
       </div>
       <NSpace align="center">
         <NButton type="primary" size="large" :loading="loading" @click="runDryRun">执行模拟测试</NButton>
@@ -45,6 +44,7 @@ async function runDryRun() {
         :warnings="warnings"
         :preflight="preflight"
         :execution-units="executionUnits"
+        :simulation="simulation"
         :status="status"
         :error="error"
       />

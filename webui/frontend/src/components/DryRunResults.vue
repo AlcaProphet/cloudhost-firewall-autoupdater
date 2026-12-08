@@ -9,7 +9,7 @@
 import { NCard, NDataTable, NAlert, NSpace, NStatistic, NGrid, NGi, NTag, NButton } from 'naive-ui'
 import CompressionPreview from './CompressionPreview.vue'
 import { computed } from 'vue'
-import type { DryRunExecutionUnit, DryRunPreflight, DryRunResult, PlannedRule, RuleChange, PlanIssue, PlanMatch } from '../types'
+import type { DryRunExecutionUnit, DryRunPreflight, DryRunResult, DryRunSimulation, DryRunSite, PlannedRule, RuleChange, PlanIssue, PlanMatch } from '../types'
 import { cloudLabelMap } from '../constants'
 
 const props = defineProps<{
@@ -17,11 +17,15 @@ const props = defineProps<{
   warnings: string[]
   preflight?: DryRunPreflight | null
   executionUnits?: DryRunExecutionUnit[]
+  simulation?: DryRunSimulation | null
   status: 'idle' | 'running' | 'completed' | 'failed'
   error: string
 }>()
 
 const units = computed(() => props.executionUnits || [])
+const assumedEdgeOne = computed(() => props.simulation?.mode === 'assumed_edgeone')
+const skippedEdgeOne = computed(() => props.simulation?.mode === 'skipped_no_valid_binding')
+const incompleteEdgeOnePreview = computed(() => units.value.some(unit => unit.sites.length > 0 && !unit.data_complete))
 
 // 目标是否有任何适用来源：DNS 规则或 EdgeOne 站点。DNS 关闭或仅 EdgeOne
 // 站点时 domains 为空，不能把它误判为「无适用规则」而隐藏真实计划。
@@ -47,20 +51,20 @@ const preflightHint = computed(() => {
   const p = props.preflight
   if (!p) return null
   if (p.error && p.state !== 'overlap') {
-    return { type: 'error' as const, text: '全局预检未能完成；正式同步会阻断两侧' }
+    return { type: 'error' as const, text: '本次预检阻断 DNS 与 EdgeOne：全局预检未能完成。以下规划明细仅供参考。' }
   }
   switch (p.state) {
     case 'overlap': {
       const c = p.conflict
-      const detail = c ? `：${c.dns_name} ${c.dns_address} 落入 ${c.edgeone_prefix}（${c.zone_id}）` : ''
-      return { type: 'error' as const, text: `全局地址重叠，正式同步会阻断两侧${detail}` }
+      const detail = c ? `${c.dns_name} ${c.dns_address} 落入 ${c.edgeone_prefix}（${c.zone_id}）` : '已知地址冲突尚待复查'
+      return { type: 'error' as const, text: `本次预检阻断 DNS 与 EdgeOne：${detail}。以下规划明细仅供参考。` }
     }
     case 'data_unavailable': {
       if (!p.dns_complete && !p.edgeone_complete) {
-        return { type: 'warning' as const, text: '数据不足：DNS 与 EdgeOne 两侧输入均不完整，正式同步会阻断两侧' }
+        return { type: 'warning' as const, text: '本次预检阻断 DNS 与 EdgeOne：两侧数据均不完整。以下规划明细仅供参考。' }
       }
       const failed = !p.dns_complete ? 'DNS' : 'EdgeOne'
-      return { type: 'warning' as const, text: `数据不足：${failed} 侧输入不完整；完整侧按自身安全门继续（单侧继续）` }
+      return { type: 'warning' as const, text: `本次预检阻断 ${failed}：该来源数据不完整。完整来源仍按自身安全门评估；以下规划明细仅供参考。` }
     }
     case 'clear':
       return { type: 'success' as const, text: '全局预检完整，未发现地址重叠；以下仍只是预览，不会写入云端' }
@@ -68,14 +72,27 @@ const preflightHint = computed(() => {
       return {
         type: 'info' as const,
         text: p.known_conflict
-          ? '保留历史地址冲突记录；当前按已启用来源运行，重新双开后复查'
-          : '仅单项来源启用，当前不做全局重叠判定',
+          ? '存在历史地址冲突记录。本次未同时模拟 DNS 和 EdgeOne，两项均参与时会复查。'
+          : '本次未同时模拟 DNS 和 EdgeOne，未检查两者的地址重叠',
       }
   }
 })
 
 function versionLabel(value: string): string {
   return value || '未知'
+}
+
+const siteReasonLabels: Record<string, string> = {
+  snapshot_unavailable: '无法读取回源网段',
+  snapshot_incomplete: '回源网段快照不完整',
+  transition_unavailable: '无法读取过渡保护记录',
+  address_family_missing: '缺少站点要求的 IPv4 或 IPv6 网段',
+}
+
+function siteDataLabel(site: DryRunSite): string {
+  if (site.data_complete) return '数据完整'
+  const details = site.reasons.map(reason => siteReasonLabels[reason]).filter(Boolean)
+  return `数据不完整（${details.join('、') || '原因未知'}）`
 }
 
 function limitLabel(unit: DryRunExecutionUnit): string {
@@ -184,10 +201,11 @@ function issueText(issue: PlanIssue): string {
       本次模拟测试请求失败：{{ error }}
     </NAlert>
     <template v-else-if="status === 'completed'">
-      <NAlert v-if="warnings.length > 0" type="warning" :show-icon="false" style="margin-bottom: 12px">
+      <NAlert v-if="warnings.length > 0 || assumedEdgeOne" type="warning" :show-icon="false" style="margin-bottom: 12px">
         <template v-for="(w, i) in warnings" :key="i">
           <div>{{ w }}</div>
         </template>
+        <div v-if="assumedEdgeOne">DNS 沿用当前设置。本次模拟只读，不会修改实际开关。</div>
       </NAlert>
 
       <NAlert v-if="preflightHint" :type="preflightHint.type" :show-icon="false" style="margin-bottom: 12px" data-testid="dryrun-preflight">
@@ -198,13 +216,17 @@ function issueText(issue: PlanIssue): string {
         </div>
       </NAlert>
 
+      <NAlert v-if="incompleteEdgeOnePreview" type="warning" :show-icon="false" style="margin-bottom: 12px">
+        含 EdgeOne 站点的目标数据不足。请查看下方站点和防火墙读取结果。
+      </NAlert>
+
       <!-- 统计条（目标级口径） -->
       <NGrid :cols="8" :x-gap="12" style="margin-bottom: 16px">
         <NGi><NStatistic label="已配置目标" :value="stats.targets" /></NGi>
         <NGi><NStatistic label="所需功能" :value="stats.desired" /></NGi>
         <NGi><NStatistic label="已由 TAG 满足" :value="stats.owned" /></NGi>
         <NGi><NStatistic label="已由外部满足" :value="stats.external" /></NGi>
-        <NGi><NStatistic label="待新增" :value="stats.toAdd" /></NGi>
+        <NGi><NStatistic label="待新增" :value="incompleteEdgeOnePreview && stats.toAdd === 0 ? '未知' : stats.toAdd" /></NGi>
         <NGi><NStatistic label="清理候选" :value="stats.candidates" /></NGi>
         <NGi><NStatistic label="无法实施" :value="stats.unsupported" /></NGi>
         <NGi><NStatistic label="错误" :value="stats.errors" /></NGi>
@@ -217,7 +239,7 @@ function issueText(issue: PlanIssue): string {
           </div>
           <div style="font-size: 14px; line-height: 1.9">
             已读规则 <b>{{ unit.rules_read }}</b>；当前规则 <b>{{ unit.data_complete ? unit.current_rule_count : '未知' }}</b>；
-            预计新增 <b>{{ unit.planned_add }}</b>；过渡期峰值 <b>{{ unit.data_complete ? unit.transition_peak : '未知' }}</b>；
+            预计新增 <b>{{ !unit.data_complete && unit.sites.length && unit.planned_add === 0 ? '未知' : unit.planned_add }}</b>；过渡期峰值 <b>{{ unit.data_complete ? unit.transition_peak : '未知' }}</b>；
             已知限额 <b>{{ limitLabel(unit) }}</b>
           </div>
           <CompressionPreview v-if="unit.compression?.applicable" :compression="unit.compression" :data-complete="unit.data_complete" />
@@ -225,8 +247,8 @@ function issueText(issue: PlanIssue): string {
             过渡期峰值 {{ unit.transition_peak }} 超过已知限额 {{ unit.limit }}，正式同步可能被平台拒绝。
           </NAlert>
           <div style="font-size: 14px; line-height: 1.9">
-            覆盖：{{ unit.coverage_ready ? '完整' : '未完整' }}；数据：{{ unit.data_complete ? '完整' : '不完整' }}；
-            清理候选 {{ unit.cleanup_candidates.length }}，可删除 {{ unit.cleanup_deletable.length }}，
+            覆盖：{{ !unit.data_complete && unit.sites.length ? '未知' : (unit.coverage_ready ? '完整' : '未完整') }}；数据：{{ unit.data_complete ? '完整' : '不完整' }}；
+            清理候选 {{ unit.cleanup_candidates.length }}，满足安全门后可清理 {{ unit.cleanup_deletable.length }}，
             受过渡保护 {{ unit.cleanup_protected.length }}
           </div>
           <div v-if="unit.error" style="color: #d03050; font-size: 14px">快照错误：{{ unit.error }}</div>
@@ -234,7 +256,10 @@ function issueText(issue: PlanIssue): string {
             <div v-for="site in unit.sites" :key="site.zone_id" style="font-size: 14px; line-height: 1.8">
               站点 <b>{{ site.zone_id }}</b>：当前 {{ versionLabel(site.current_version) }}，
               待更新 {{ versionLabel(site.pending_version) }}，
-              数据{{ site.data_complete ? '完整' : `不完整（${site.reasons.join(', ') || '原因未知'}）` }}
+              {{ siteDataLabel(site) }}
+              <span v-if="site.data_source">；{{ site.data_source === 'cache' ? '正式缓存' : '本次查询' }}</span>
+              <span v-if="site.observed_at">；观测于 {{ new Date(site.observed_at).toLocaleString() }}</span>
+              <span v-if="site.error">；{{ site.error }}</span>
               <span v-if="site.protected_cidrs.length">；保护 {{ site.protected_cidrs.join(', ') }}</span>
             </div>
           </div>
@@ -262,7 +287,7 @@ function issueText(issue: PlanIssue): string {
             <NTag v-if="item.domains?.length" size="small" :bordered="false">{{ item.domains.length }} 个来源域名</NTag>
             <NTag v-else-if="item.edgeone_sites?.length" size="small" :bordered="false">{{ item.edgeone_sites.length }} 个 EdgeOne 站点</NTag>
             <NTag v-else-if="sharedTargetKey(item)" size="small" :bordered="false">共用物理目标</NTag>
-            <NTag v-else type="default" size="small" :bordered="false">无适用规则</NTag>
+            <NTag v-else type="default" size="small" :bordered="false">{{ skippedEdgeOne ? '未参与模拟' : '无适用规则' }}</NTag>
             <NTag size="small" :bordered="false" style="margin-left: 8px">{{ resourceID(item.provider) }}</NTag>
           </template>
 
@@ -271,7 +296,8 @@ function issueText(issue: PlanIssue): string {
             <NButton text type="primary" @click="scrollToExecutionUnit(sharedTargetKey(item))">查看共同执行单元</NButton>
           </NAlert>
           <NAlert v-else-if="!hasTargetPlan(item)" type="info" :show-icon="false">
-            当前没有适用于此目标的域名规则或 EdgeOne 站点；正式同步将跳过此目标，不会读取或修改其云防火墙
+            <template v-if="skippedEdgeOne">此目标未参与本次模拟，请查看上方的 EdgeOne 绑定提示。</template>
+            <template v-else>当前没有适用于此目标的域名规则或 EdgeOne 站点；正式同步将跳过此目标，不会读取或修改其云防火墙</template>
           </NAlert>
 
           <template v-else>

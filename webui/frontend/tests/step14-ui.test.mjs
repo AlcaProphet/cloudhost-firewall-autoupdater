@@ -124,9 +124,9 @@ const unit = extra => ({
 
 for (const tc of [
   ['clear', preflight('clear'), 'success', /完整，未发现地址重叠/],
-  ['overlap', preflight('overlap', { known_conflict: true, conflict: { dns_name: 'a', dns_address: '203.0.113.7', edgeone_prefix: '203.0.113.0/24', zone_id: 'zone-a' } }), 'error', /全局地址重叠/],
-  ['data_unavailable', preflight('data_unavailable', { dns_complete: false }), 'warning', /数据不足：DNS 侧输入不完整.*单侧继续/],
-  ['single_source', preflight('single_source'), 'info', /仅单项来源启用/],
+  ['overlap', preflight('overlap', { known_conflict: true, conflict: { dns_name: 'a', dns_address: '203.0.113.7', edgeone_prefix: '203.0.113.0/24', zone_id: 'zone-a' } }), 'error', /本次预检阻断 DNS 与 EdgeOne.*以下规划明细仅供参考/],
+  ['data_unavailable', preflight('data_unavailable', { dns_complete: false }), 'warning', /本次预检阻断 DNS.*完整来源仍按自身安全门评估/],
+  ['single_source', preflight('single_source'), 'info', /未检查两者的地址重叠/],
 ]) {
   test(`B8S14 DryRun 同一 200 的 ${tc[0]} 结果可区分`, () => {
     const e = mount('components/DryRunResults.vue')
@@ -247,8 +247,8 @@ test('B8S14 DryRun 双侧不足提示阻断两侧', () => {
   })
   const alert = out.nodes.find(n => n.props?.['data-testid'] === 'dryrun-preflight')
   assert.ok(alert)
-  assert.match(out.text, /两侧输入均不完整.*阻断两侧/)
-  assert.doesNotMatch(out.text, /单侧继续/)
+  assert.match(out.text, /本次预检阻断 DNS 与 EdgeOne.*两侧数据均不完整/)
+  assert.doesNotMatch(out.text, /完整来源仍按自身安全门评估/)
 })
 
 test('B8S14 DryRun 仅 EdgeOne 站点目标显示真实计划，不冒充无适用规则', () => {
@@ -311,8 +311,8 @@ test('B8S14 预检读库失败时两侧样本完整仍提示阻断', async () =>
   const dry = mount('components/DryRunResults.vue').inspect({
     status: 'completed', results: [], warnings: [], preflight: blocked, executionUnits: [], error: '',
   })
-  assert.match(dry.text, /正式同步会阻断两侧/)
-  assert.doesNotMatch(dry.text, /单侧继续/)
+  assert.match(dry.text, /本次预检阻断 DNS 与 EdgeOne.*全局预检未能完成/)
+  assert.doesNotMatch(dry.text, /完整来源仍按自身安全门评估/)
   const dash = mount('views/Dashboard.vue', dashboardRequest(blocked))
   await dash.mounted()
   await dash.s.fetchStatus()
