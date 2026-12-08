@@ -981,6 +981,8 @@ git diff --check
 
 **后续构建与补验路径**　实例级 Lighthouse 策略压缩和一键删除 EdgeOne TAG 规则由 [Build9](Build9.md) 追踪。本步可使用能按现有策略容纳网段且覆盖全部测试源站的目标继续验收。若沿用需要压缩的 Lighthouse 目标，先完成该功能的本地验收，再进入 [Build9 Step 8](Build9.md#step-8) 的真实试验。可按实际 revision、配置和 RequestId 引用一站多目标、回读、确认及生效等共用证据。 [两阶段验收衔接](Build9.md#build8-step17-link)
 
+**2026-12-08 跨阶段补证**　`v3.0.5 / 250498b` 已取得远端构建、镜像和实机健康证据。同一版本在单个 Lighthouse 实例对当前版正式新增 88 条组合端口规则，回读覆盖 TCP 80 和 443，再手动撤除测试规则。该站点无待更新版，真实多目标覆盖、待更新确认、实际生效及旧版自动清理仍待补。 [Build9 实机记录](Build9.md#step-8)
+
 <a name="acceptance-matrix"></a>
 
 ## 跨 Step 验收矩阵
