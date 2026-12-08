@@ -529,9 +529,12 @@ async function confirmImport() {
       <NAlert v-if="importPreview" type="warning" style="margin-bottom: 12px">
         配置包 v{{ importPreview.version }}：显式开启 {{ importPreview.compression_enabled_count }} 个物理实例的策略压缩；缺省实例及旧版包默认关闭。
         <div v-for="item in importPreview.lighthouse_compression.filter(item => item.enabled)" :key="`${item.region}/${item.resource_id}`">
-          {{ item.region }} · {{ item.resource_id }}：额外放行 IPv4 上限 {{ item.extra_ipv4_allow }}，共享别名 {{ item.target_count }} 个。
+          {{ item.region }} · {{ item.resource_id }}：
+          <span v-if="item.reserved_rules == null">旧版额外放行 IPv4 上限 {{ item.extra_ipv4_allow }}</span>
+          <span v-else>预留 {{ item.reserved_rules }} 条防火墙规则</span>
+          <span v-if="item.target_count > 1">，{{ item.target_count }} 条目标记录共用设置</span>。
         </div>
-        开启的实例可能额外放行回源列表之外的 IPv4 地址并绕过 EdgeOne 访问源站。请核对实例与额度。
+        开启的实例可能额外放行回源列表之外的 IPv4 地址并绕过 EdgeOne 访问源站。请核对实例设置。
       </NAlert>
       <NSpace justify="end">
         <NButton size="large" @click="cancelImport">取消</NButton>

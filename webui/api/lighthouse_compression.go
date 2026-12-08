@@ -10,11 +10,11 @@ import (
 
 // compressionRequest 是实例级策略压缩的全量保存请求（Build9 Step 1）。
 //
-// 使用指针区分“字段缺失/null”与合法零值：enabled=false 与
-// extra_ipv4_allow=0 都是合法值，只有两个字段都显式出现才允许保存。
+// 使用指针区分缺失与显式 0。旧客户端仍可提交旧版 IPv4 额度。
 type compressionRequest struct {
 	Enabled        *bool  `json:"enabled"`
 	ExtraIPv4Allow *int64 `json:"extra_ipv4_allow"`
+	ReservedRules  *int   `json:"reserved_rules"`
 }
 
 // compressionResponse 是实例级设置的读取/保存结果。
@@ -24,6 +24,7 @@ type compressionResponse struct {
 	ResourceID     string           `json:"resource_id"`
 	Enabled        bool             `json:"enabled"`
 	ExtraIPv4Allow int64            `json:"extra_ipv4_allow"`
+	ReservedRules  *int             `json:"reserved_rules"`
 	PendingReview  bool             `json:"pending_review"`
 	PendingSince   string           `json:"pending_since"`
 	// TargetIDs 只用于 GET：展示共享同一物理实例的本地别名。
@@ -76,16 +77,19 @@ func (d *Deps) handleGetLighthouseCompression(w http.ResponseWriter, r *http.Req
 		writeInternalError(w, "读取策略压缩配置失败", err)
 		return
 	}
+	defaultReserve := config.DefaultLighthouseReservedRules
 	out := compressionResponse{
-		CloudType:  target.CloudType,
-		Region:     target.Region,
-		ResourceID: target.ResourceID,
-		TargetIDs:  []int{},
+		CloudType:     target.CloudType,
+		Region:        target.Region,
+		ResourceID:    target.ResourceID,
+		TargetIDs:     []int{},
+		ReservedRules: &defaultReserve,
 	}
 	for _, item := range settings {
 		if item.Identity() == key.Identity() {
 			out.Enabled = item.Enabled
 			out.ExtraIPv4Allow = item.ExtraIPv4Allow
+			out.ReservedRules = item.ReservedRules
 			break
 		}
 	}
@@ -122,9 +126,13 @@ func (d *Deps) handlePutLighthouseCompression(w http.ResponseWriter, r *http.Req
 		writeRequestError(w, badRequest("enabled 必须显式提供"))
 		return
 	}
-	if req.ExtraIPv4Allow == nil {
-		writeRequestError(w, badRequest("extra_ipv4_allow 必须显式提供"))
+	if (req.ReservedRules == nil) == (req.ExtraIPv4Allow == nil) {
+		writeRequestError(w, badRequest("必须提供规则预留量，旧版客户端可单独提供 IPv4 额度"))
 		return
+	}
+	var legacyLimit int64
+	if req.ExtraIPv4Allow != nil {
+		legacyLimit = *req.ExtraIPv4Allow
 	}
 
 	var out compressionResponse
@@ -144,7 +152,8 @@ func (d *Deps) handlePutLighthouseCompression(w http.ResponseWriter, r *http.Req
 			Region:         target.Region,
 			ResourceID:     target.ResourceID,
 			Enabled:        *req.Enabled,
-			ExtraIPv4Allow: *req.ExtraIPv4Allow,
+			ExtraIPv4Allow: legacyLimit,
+			ReservedRules:  req.ReservedRules,
 		})
 		if nerr != nil {
 			return nerr
@@ -181,6 +190,7 @@ func (d *Deps) handlePutLighthouseCompression(w http.ResponseWriter, r *http.Req
 			ResourceID:     next.ResourceID,
 			Enabled:        next.Enabled,
 			ExtraIPv4Allow: next.ExtraIPv4Allow,
+			ReservedRules:  next.ReservedRules,
 		}
 		if stateFound {
 			out.PendingReview = state.PendingReview

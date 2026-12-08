@@ -171,20 +171,23 @@ func compressionBaseSites(sites []config.EdgeOneSite, enabled bool) []config.Edg
 
 // compressionBaseAddLimit 返回配置了压缩的实例本轮 base 新增上限。
 //
-// enabled 使用常态 96 条（固定预留 4 条）；disabled 按 Design6 的原表示与
-// 100 条硬配额规划，不套用 96 条预留。
+// 启用压缩时为换版预留规则名额，关闭时按硬上限规划。
 func (c *compressionContext) baseAddLimit(s0Rows int) int {
 	if c == nil {
 		return -1
 	}
-	limit := 100
+	limit := config.LighthouseFirewallRuleLimit
 	if c.Enabled {
-		limit = 96
+		limit = c.normalCap()
 	}
 	if s0Rows >= limit {
 		return 0
 	}
 	return limit - s0Rows
+}
+
+func (c *compressionContext) normalCap() int {
+	return config.LighthouseFirewallRuleLimit - config.LighthouseReservedRules(c.Settings.ReservedRules)
 }
 
 // buildCompressionPlan 使用已冻结的 S0/base 新增行数构造压缩计划。
@@ -193,14 +196,14 @@ func (c *compressionContext) buildCompressionPlan(exec targetExecution, snapshot
 	in.OtherNewRows = otherNewRows
 	if !c.Enabled || !exec.edgeActive || len(c.Eligible) == 0 {
 		c.Plan.Capacity = provider.EvaluateCompressionCapacity(provider.CompressionCapacityInput{
-			S0Rows: len(snapshot.Rules), OtherNewRows: otherNewRows,
+			ReservedRules: c.Settings.ReservedRules, S0Rows: len(snapshot.Rules), OtherNewRows: otherNewRows,
 		})
 		if !c.Enabled {
 			peak := len(snapshot.Rules) + otherNewRows
 			c.Plan.Capacity.Mode = provider.CompressionModeDisabled
 			c.Plan.Capacity.Peak = peak
 			c.Plan.Capacity.ExpectedAfter = peak
-			c.Plan.Capacity.NormalBudget = max(0, 100-peak)
+			c.Plan.Capacity.NormalBudget = max(0, config.LighthouseFirewallRuleLimit-peak)
 		}
 		return
 	}
@@ -215,9 +218,13 @@ func (c *compressionContext) buildCompressionPlan(exec targetExecution, snapshot
 	}
 	c.Plan = provider.PlanLighthouseCompression(context.Background(), in)
 	c.Selected = c.Plan.Selected
+	if in.Config.ReservedRules != nil && c.Selected != nil && c.Plan.Risk.Complete {
+		// S1/S2 采用规划得出的共存风险，不接受超过本轮计划的额外地址数。
+		c.Input.Config.ExtraIPv4Limit = int64(c.Plan.Risk.ExtraIPv4)
+	}
 	c.Blockers = append([]provider.CompressionBlocker{}, c.Plan.Blockers...)
 	if c.Selected == nil && otherNewRows == 0 && c.Coverage.Complete && c.Coverage.RiskKnown &&
-		(c.Coverage.ExtraIPv4 > uint64(c.riskLimit()) || len(snapshot.Rules) >= 96) {
+		(c.Coverage.ExtraIPv4 > uint64(c.riskLimit()) || len(snapshot.Rules) >= c.normalCap()) {
 		c.prepareCompressionCleanupOnly(snapshot, basePlan, in)
 	}
 }
@@ -230,7 +237,7 @@ func (c *compressionContext) planAttempt(state *RuntimeState, exec targetExecuti
 	c.Input = provider.LighthouseCompressionInput{
 		CloudType: config.CloudTCLighthouse,
 		Config: provider.CompressionConfig{
-			Enabled: c.Enabled, ExtraIPv4Limit: c.riskLimit(),
+			Enabled: c.Enabled, ReservedRules: c.Settings.ReservedRules,
 		},
 		EdgeOneTag:   c.EdgeOneTag,
 		OtherTag:     state.Config.Tag,
@@ -241,7 +248,14 @@ func (c *compressionContext) planAttempt(state *RuntimeState, exec targetExecuti
 		DNSComplete:  dnsComplete,
 		DNSAddresses: dnsAddresses,
 	}
+	if c.Enabled && c.Settings.ReservedRules == nil {
+		c.Input.Config.ExtraIPv4Limit = c.Settings.ExtraIPv4Allow
+	}
 	c.observe("s0", snapshot)
+	if c.Enabled && c.Settings.ReservedRules != nil && c.Coverage.RiskKnown {
+		// 无可执行方案时，清理回读至多保留 S0 已知的额外地址数。
+		c.Input.Config.ExtraIPv4Limit = int64(c.Coverage.ExtraIPv4)
+	}
 	blocked := false
 	if exec.edgeActive && !c.Enabled {
 		actions, blocked = c.filterUnsafeReplacement(actions)
@@ -287,10 +301,13 @@ func (c *compressionContext) filterUnsafeReplacement(actions []config.RuleAction
 }
 
 func (c *compressionContext) riskLimit() int64 {
-	if c.Enabled {
+	if !c.Enabled {
+		return 0
+	}
+	if c.Settings.ReservedRules == nil {
 		return c.Settings.ExtraIPv4Allow
 	}
-	return 0
+	return c.Input.Config.ExtraIPv4Limit
 }
 
 func (c *compressionContext) observe(stage string, snapshot provider.RuleSnapshot) {
@@ -348,7 +365,9 @@ func (c *compressionContext) prepareCompressionCleanupOnly(snapshot provider.Rul
 		}
 	}
 	c.CleanupOnly = true
-	c.Plan.Capacity = provider.EvaluateCompressionCapacity(provider.CompressionCapacityInput{S0Rows: len(snapshot.Rules)})
+	c.Plan.Capacity = provider.EvaluateCompressionCapacity(provider.CompressionCapacityInput{
+		ReservedRules: in.Config.ReservedRules, S0Rows: len(snapshot.Rules),
+	})
 	c.Plan.Capacity.Mode = provider.CompressionModeCleanupOnly
 	c.Plan.Capacity.ExpectedCleanupRows = len(cleanup.Deletable)
 	c.Plan.Capacity.ExpectedAfter = len(snapshot.Rules) - len(cleanup.Deletable)
@@ -380,7 +399,7 @@ func (c *compressionContext) hasOppositeAction() bool {
 
 func (c *compressionContext) pendingReviewCanClear(snapshot provider.RuleSnapshot) bool {
 	return !c.Enabled && c.PendingKnown && c.Pending.PendingReview && !c.ProtectedActive &&
-		c.Coverage.Complete && c.Coverage.RiskKnown && c.Coverage.ExtraIPv4 == 0 && len(snapshot.Rules) <= 96
+		c.Coverage.Complete && c.Coverage.RiskKnown && c.Coverage.ExtraIPv4 == 0 && len(snapshot.Rules) <= c.normalCap()
 }
 
 func (c *compressionContext) riskAllowsCleanup(snapshot provider.RuleSnapshot) bool {
@@ -506,7 +525,7 @@ func (c *compressionContext) blockerText() string {
 
 // recordCompressionPendingReview 在可信回读后清除关闭态待复查，或保留残留。
 //
-// 只有 disabled、待复查已知、S2 覆盖完整、额外 IPv4 为 0、总行数恢复 ≤96 且
+// 只有 disabled、待复查已知、S2 覆盖完整、额外 IPv4 为 0、总行数恢复到常态上限且
 // 无过渡保护时才清除；写入失败只记录安全诊断，不改变本轮删除/确认结果。
 func (s *Syncer) recordCompressionPendingReview(state *RuntimeState, epoch uint64, c *compressionContext, snapshot provider.RuleSnapshot) {
 	if c == nil || !c.pendingReviewCanClear(snapshot) {
@@ -539,15 +558,19 @@ func (c *compressionContext) compressionObservation() map[string]any {
 		"stage": c.Stage, "failure": c.Failure, "state_error": c.StateErr,
 		"protected_active": c.ProtectedActive, "protected_known": !c.ProtectedUnknown, "protected_cidrs": c.ProtectedCIDRs,
 		"mode": c.Plan.Capacity.Mode, "s0_rows": nil, "actual_rows": nil, "peak": nil,
-		"risk_limit": c.riskLimit(), "reserved_restored": nil,
+		"risk_limit": nil, "reserved_restored": nil,
+		"reserved": config.LighthouseReservedRules(c.Settings.ReservedRules), "normal_cap": c.normalCap(),
 		"risk_extra_ipv4": nil, "risk_complete": c.Coverage.RiskKnown,
 		"blockers":    c.blockerText(),
 		"observed_at": time.Now().UTC().Format(time.RFC3339Nano),
 	}
+	if !c.Enabled || c.Settings.ReservedRules == nil || c.Coverage.RiskKnown {
+		out["risk_limit"] = c.riskLimit()
+	}
 	if c.Observed != nil {
 		out["s0_rows"] = len(c.Input.Snapshot.Rules)
 		out["actual_rows"] = len(c.Observed.Rules)
-		out["reserved_restored"] = len(c.Observed.Rules) <= 96
+		out["reserved_restored"] = len(c.Observed.Rules) <= c.normalCap()
 	}
 	if c.Coverage.RiskKnown {
 		out["risk_extra_ipv4"] = c.Coverage.ExtraIPv4

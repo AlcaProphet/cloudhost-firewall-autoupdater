@@ -391,6 +391,7 @@ export interface LighthouseCompression {
   resource_id: string
   enabled: boolean
   extra_ipv4_allow: number
+  reserved_rules: number | null
   pending_review: boolean
   pending_since: string
   target_ids?: number[]
@@ -414,6 +415,7 @@ export interface DryRunCompression {
   expected_cleanup: number | null
   expected_after: number | null
   risk_limit: number | null
+  automatic_risk: boolean
   current_extra_ipv4: number | null
   extra_ipv4: number | null
   max_extra_run: number | null
@@ -428,7 +430,7 @@ export interface ImportPreview {
   version: number
   compression_default_disabled: boolean
   compression_enabled_count: number
-  lighthouse_compression: (Pick<LighthouseCompression, 'cloud_type' | 'region' | 'resource_id' | 'enabled' | 'extra_ipv4_allow'> & { target_count: number })[]
+  lighthouse_compression: (Pick<LighthouseCompression, 'cloud_type' | 'region' | 'resource_id' | 'enabled' | 'extra_ipv4_allow' | 'reserved_rules'> & { target_count: number })[]
 }
 export interface CleanupPreview {
   preview_id: string

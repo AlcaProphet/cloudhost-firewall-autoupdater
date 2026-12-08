@@ -47,16 +47,11 @@ const (
 	CompressionModeBlocked     = "blocked"
 )
 
-const (
-	compressionNormalCap = 96
-	compressionHardCap   = 100
-	compressionReserved  = 4
-)
-
-// CompressionConfig 是一个物理 Lighthouse 实例的压缩开关与显式额度。
+// CompressionConfig 的 ReservedRules 为 nil 时使用旧版显式 IPv4 额度。
 type CompressionConfig struct {
 	Enabled        bool
 	ExtraIPv4Limit int64
+	ReservedRules  *int
 }
 
 // CompressionAuthorization 保留原始站点、版本、CIDR、协议与端口来源。
@@ -207,13 +202,18 @@ type LighthouseCompressionPlan struct {
 func PlanLighthouseCompression(ctx context.Context, in LighthouseCompressionInput) LighthouseCompressionPlan {
 	plan := LighthouseCompressionPlan{Enabled: in.Config.Enabled, Assumed: in.AssumeEnabled}
 	if !in.Config.Enabled && !in.AssumeEnabled {
-		plan.Capacity = CompressionCapacity{Mode: CompressionModeDisabled, NormalCap: compressionNormalCap, Reserved: compressionReserved, HardCap: compressionHardCap}
+		plan.Capacity = EvaluateCompressionCapacity(CompressionCapacityInput{ReservedRules: in.Config.ReservedRules})
+		plan.Capacity.Mode = CompressionModeDisabled
 		return plan
 	}
 	if in.CloudType != "" && in.CloudType != config.CloudTCLighthouse {
 		plan.Blockers = append(plan.Blockers, CompressionBlocker{Code: CompressionBlockedUnsupportedPlatform, Message: "策略压缩仅支持腾讯云 Lighthouse"})
 		plan.Capacity.Mode = CompressionModeBlocked
 		return plan
+	}
+	if in.Config.ReservedRules != nil {
+		// 联合搜索以额外地址最少为第一目标。新设置只约束可用的规则行数。
+		in.Config.ExtraIPv4Limit = config.MaxLighthouseExtraIPv4
 	}
 	if in.Config.ExtraIPv4Limit < 0 || in.Config.ExtraIPv4Limit > config.MaxLighthouseExtraIPv4 {
 		plan.Blockers = append(plan.Blockers, CompressionBlocker{Code: CompressionBlockedRiskLimit, Message: "额外放行 IPv4 额度必须是 0～2^32 的整数"})
@@ -340,6 +340,7 @@ func PlanLighthouseCompression(ctx context.Context, in LighthouseCompressionInpu
 
 // CompressionCapacityInput 是容量判定的纯输入。
 type CompressionCapacityInput struct {
+	ReservedRules       *int
 	S0Rows              int
 	OtherNewRows        int
 	CurrentAdds         int
@@ -351,11 +352,11 @@ type CompressionCapacityInput struct {
 	CleanupTrusted      bool
 }
 
-// EvaluateCompressionCapacity 按 Build9 冻结规则计算 normal/borrow/blocked。
-//
-// “清理后 ≤ 原有占用 − 4”按固定 100 条硬上限解释为 ≤96（100−4）；
-// 仅 pending 增量可借用，服务当前版的新增不得借用。
+// EvaluateCompressionCapacity 从硬上限扣除预留量、已有规则和其他新增。
+// 仅待更新版增量可以临时借用预留，预计安全清理后须回到常态上限。
 func EvaluateCompressionCapacity(in CompressionCapacityInput) CompressionCapacity {
+	reserved := config.LighthouseReservedRules(in.ReservedRules)
+	normalCap := config.LighthouseFirewallRuleLimit - reserved
 	out := CompressionCapacity{
 		Mode:                CompressionModeNormal,
 		S0Rows:              in.S0Rows,
@@ -363,27 +364,27 @@ func EvaluateCompressionCapacity(in CompressionCapacityInput) CompressionCapacit
 		CurrentAdds:         in.CurrentAdds,
 		PendingExtra:        in.PendingExtra,
 		AddRows:             in.CurrentAdds + in.PendingExtra,
-		NormalCap:           compressionNormalCap,
-		Reserved:            compressionReserved,
-		HardCap:             compressionHardCap,
-		NormalBudget:        max(0, compressionNormalCap-in.S0Rows-in.OtherNewRows),
+		NormalCap:           normalCap,
+		Reserved:            reserved,
+		HardCap:             config.LighthouseFirewallRuleLimit,
+		NormalBudget:        max(0, normalCap-in.S0Rows-in.OtherNewRows),
 		ExpectedCleanupRows: in.ExpectedCleanupRows,
 	}
 	out.Peak = in.S0Rows + in.OtherNewRows + out.AddRows
 	if in.OtherNewRows == 0 && out.AddRows == 0 {
-		if in.S0Rows > compressionNormalCap {
+		if in.S0Rows > normalCap {
 			out.Mode = CompressionModeCleanupOnly
-			out.Reasons = append(out.Reasons, CompressionBlocker{Code: "existing_over_normal_cap", Message: "实例已超过常态 96 条上限，只允许清理，不允许普通新增"})
+			out.Reasons = append(out.Reasons, CompressionBlocker{Code: "existing_over_normal_cap", Message: fmt.Sprintf("实例已超过常态 %d 条上限，只允许清理，不允许普通新增", normalCap)})
 		}
 		out.ExpectedAfter = out.Peak
 		return out
 	}
-	if out.Peak > compressionHardCap {
+	if out.Peak > out.HardCap {
 		out.Mode = CompressionModeBlocked
-		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedHardQuota, Message: fmt.Sprintf("写入峰值 %d 超过硬上限 %d", out.Peak, compressionHardCap)})
+		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedHardQuota, Message: fmt.Sprintf("写入峰值 %d 超过硬上限 %d", out.Peak, out.HardCap)})
 		return out
 	}
-	if in.OtherNewRows > max(0, compressionNormalCap-in.S0Rows) {
+	if in.OtherNewRows > max(0, normalCap-in.S0Rows) {
 		out.Mode = CompressionModeBlocked
 		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedCurrentAdd, Message: "DDNS 与其他来源新增超过常态预算"})
 		return out
@@ -402,10 +403,10 @@ func EvaluateCompressionCapacity(in CompressionCapacityInput) CompressionCapacit
 	}
 	if !in.HasPendingVersion {
 		out.Mode = CompressionModeBlocked
-		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedReserveNeedsPending, Message: "常态预算不足且没有可观察的待更新版，不能借用 4 条预留"})
+		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedReserveNeedsPending, Message: fmt.Sprintf("常态预算不足且没有可观察的待更新版，不能借用 %d 条预留", reserved)})
 		return out
 	}
-	excess := out.Peak - compressionNormalCap
+	excess := out.Peak - normalCap
 	if in.PendingExtra < excess {
 		out.Mode = CompressionModeBlocked
 		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedPendingExceedsExcess, Message: "借用需求超过仅为待更新版覆盖所需的增量"})
@@ -418,9 +419,9 @@ func EvaluateCompressionCapacity(in CompressionCapacityInput) CompressionCapacit
 		return out
 	}
 	out.ExpectedAfter = out.Peak - in.ExpectedCleanupRows
-	if out.ExpectedAfter > compressionNormalCap {
+	if out.ExpectedAfter > normalCap {
 		out.Mode = CompressionModeBlocked
-		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedCleanupInsufficient, Message: fmt.Sprintf("预计安全清理后仍有 %d 条，超过常态上限 %d", out.ExpectedAfter, compressionNormalCap)})
+		out.Reasons = append(out.Reasons, CompressionBlocker{Code: CompressionBlockedCleanupInsufficient, Message: fmt.Sprintf("预计安全清理后仍有 %d 条，超过常态上限 %d", out.ExpectedAfter, normalCap)})
 		return out
 	}
 	out.Mode = CompressionModeBorrow
@@ -627,7 +628,8 @@ func (p compressionPlanner) representation(rows []CompressionRow) CompressionRep
 func (p compressionPlanner) capacity(rep CompressionRepresentation) CompressionCapacity {
 	in := p.in
 	input := CompressionCapacityInput{
-		S0Rows: len(in.Snapshot.Rules), OtherNewRows: in.OtherNewRows,
+		ReservedRules: in.Config.ReservedRules,
+		S0Rows:        len(in.Snapshot.Rules), OtherNewRows: in.OtherNewRows,
 		CurrentAdds: len(rep.AddRows) - rep.PendingExtra, PendingExtra: rep.PendingExtra,
 		HasPendingVersion: p.pending, PendingFingerprint: in.PendingFingerprint,
 	}

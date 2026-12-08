@@ -108,7 +108,7 @@ func (rc RuntimeConfig) DeepCopy() RuntimeConfig {
 	out.DomainRules = DeepCopyRules(rc.DomainRules)
 	out.EdgeOneSites = DeepCopyEdgeOneSites(rc.EdgeOneSites)
 	out.LighthouseCompression = make([]LighthouseCompression, len(rc.LighthouseCompression))
-	copy(out.LighthouseCompression, rc.LighthouseCompression)
+	copyLighthouseCompression(out.LighthouseCompression, rc.LighthouseCompression)
 	return out
 }
 
@@ -118,7 +118,7 @@ func (rc RuntimeConfig) DeepCopy() RuntimeConfig {
 // 或 LoadBusinessSnapshotTx 取得快照。本方法不补默认值或重新校验。
 func (s *BusinessSnapshot) ToRuntimeConfig() RuntimeConfig {
 	compression := make([]LighthouseCompression, len(s.LighthouseCompression))
-	copy(compression, s.LighthouseCompression)
+	copyLighthouseCompression(compression, s.LighthouseCompression)
 	return RuntimeConfig{
 		Credentials:           s.Credentials(),
 		Targets:               append([]TargetConfig(nil), s.Targets...),

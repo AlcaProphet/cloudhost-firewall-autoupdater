@@ -288,6 +288,7 @@ type importPreviewCompression struct {
 	ResourceID     string `json:"resource_id"`
 	Enabled        bool   `json:"enabled"`
 	ExtraIPv4Allow int64  `json:"extra_ipv4_allow"`
+	ReservedRules  *int   `json:"reserved_rules"`
 	TargetCount    int    `json:"target_count"`
 }
 
@@ -352,6 +353,7 @@ func (d *Deps) handleConfigImportPreview(w http.ResponseWriter, r *http.Request)
 			ResourceID:     item.ResourceID,
 			Enabled:        item.Enabled,
 			ExtraIPv4Allow: item.ExtraIPv4Allow,
+			ReservedRules:  item.ReservedRules,
 			TargetCount:    aliases[item.Identity()],
 		})
 	}

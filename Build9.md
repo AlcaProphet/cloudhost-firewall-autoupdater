@@ -79,7 +79,9 @@
 - [x] [Step 7 本地端到端验收](#step-7)
 - [ ] [Step 8 真实云验收与发布证据](#step-8)
 
-**当前进度（2026-11-23）**　Step 0～6 已提交，Step 5 为 `f173b72`，Step 6 为 `1c6598f`。从干净的 `beta / 1c6598f` 完成 Step 7 本地端到端验收：真实二进制／临时 SQLite／回环云服务、Chrome 浏览器、调用计数、受影响包 race 与完整 `make all` 通过；新过程专项两轮、Build8 Step 16 全部 12 项顶层过程回归和 4 组判别性反例通过。Step 7 测试与文档尚未提交或推送；Step 8 真实云验收与发布证据待执行。Build8 Step 17 的真实只读及测算见[两阶段验收衔接](#build8-step17-link)。
+**Step 7 本地验收（2026-11-23）**　Step 0～6 已提交，Step 5 为 `f173b72`，Step 6 为 `1c6598f`。从干净的 `beta / 1c6598f` 完成 Step 7 本地端到端验收：真实二进制／临时 SQLite／回环云服务、Chrome 浏览器、调用计数、受影响包 race 与完整 `make all` 通过；新过程专项两轮、Build8 Step 16 全部 12 项顶层过程回归和 4 组判别性反例通过。Step 7 测试与文档当时尚未提交或推送。Build8 Step 17 的真实只读及测算见[两阶段验收衔接](#build8-step17-link)。
+
+**当前进度（2026-12-08）**　Step 7 后续已提交为 `837c6c6` 并进入 `v3.0.5`。Step 8 已取得远端发布、实机健康、Lighthouse 组合端口和当前版 88 条压缩写入、覆盖回读、手动撤除证据。真实换版、自动收窄和其余三平台 TAG 实际删除待补。[Step 8 实机记录](#step-8)
 
 <a name="step-0"></a>
 
@@ -328,11 +330,62 @@ NPM_CONFIG_CACHE=/tmp/fwalizer-b9s7-npm-cache make all
 
 **Checklist**
 
-- [ ] Lighthouse 用受控测试目标核验组合端口的真实创建、读取及带版本删除。记录原值、当前／待更新版本和 RequestId。
+- [x] Lighthouse 用受控测试目标核验组合端口的真实创建、读取及带版本删除。记录原值、当前／待更新版本和 RequestId。
 - [ ] 逐项验证真实压缩后覆盖、共存峰值、站点确认、新版实际生效和收窄／清理。无真实待更新窗口时记录该项待补。
-- [ ] Step 17 的 88 条候选仅在隔离目标上考虑真实验收。执行前用新快照复算规则、覆盖与额外放行范围，单独确认目标和额外 IPv4 额度。保存的 67,696,480 个额外地址下界作为测算对照。
+- [x] Step 17 的 88 条候选仅在隔离目标上考虑真实验收。执行前用新快照复算规则、覆盖与额外放行范围，单独确认目标和额外 IPv4 额度。保存的 67,696,480 个额外地址下界作为测算对照。
 - [ ] 分别记录四平台 TAG 清理的前后快照、匹配规则、余留、实际删除 RequestId。真实写入证据与只读计划分开。
-- [ ] 如执行远端 CI 或发布，记录 revision、Actions、目标架构、镜像摘要及实物结果。
+- [x] 如执行远端 CI 或发布，记录 revision、Actions、目标架构、镜像摘要及实物结果。
+
+#### 2026-12-08 · KCS Aliyun 首轮实机验收
+
+从干净的 `beta` 开始，本地 `origin/beta` 与 `v3.0.5` 均指向 `250498bb167b997b2a20f5576c0140e2722c4daf`。下列时间均为 UTC+8。
+
+| 项目 | 实际结果 |
+|---|---|
+| 远端 CI 与发布 | `v3.0.5` 的 Docker Build & Publish 成功。作业包含前端构建和行为回归、两档依赖审计、Go 可达漏洞检查、编译、测试和 GHCR 推送。直接查询 `ghcr.io/alcaprophet/fwalizer:3.0.5` 得到 OCI 索引 `sha256:d0432e731b1019405c95839c6fe478a3f9b080562623b11f167587c3bf1a660f`，`linux/amd64` manifest 为 `sha256:e8a770ab6cca40c2a205306dff920f65b0e57977cf216097e119443f1fe6475a`。[Actions 47972806564](https://github.com/AlcaProphet/cloudhost-firewall-autoupdater/actions/runs/47972806564) |
+| KCS Aliyun 容器 | `KCS_Aliyun_GZ_1` 的 `fwalizer` 于 10:49:29 启动。`docker inspect` 得到 `running / healthy`，经镜像代理拉取的 RepoDigest 与 GHCR 索引一致，OCI 标签为版本 `3.0.5`、同一完整 revision。实物为 `linux/amd64`、Alpine `3.24.4`、UID `1000`。容器回环 `/api/health` 与 `/api/health/operational` 都返回 `status=ok`，运行健康的 `reasons=[]`。 |
+| 真实云只读模拟 | WebUI 模拟于 10:51:33 完成。EdgeOne 关闭且无站点绑定，运行口径为 DNS。5 个物理目标覆盖、数据均完整，10 项需求全部由现有 DNS TAG 满足，待新增、清理候选和错误均为 0。此结果覆盖 DNS 与云规则读取。 |
+| EdgeOne 只读查询 | 对当前账号可见的付费站点（`ZoneId` 脱敏）通过腾讯云 API Explorer 运行 `DescribeOriginACL`。RequestId `24053e67-0013-44a0-becd-a9f196fccb15`，`Status=offline`，`CurrentOriginACL=null`、`NextOriginACL=null`、`L7Hosts=[]`、`L4ProxyIds=[]`。该站点当前无可供测算的网段、当前版或待更新窗口。Build8 Step 17 的 312 个 IPv4 和 67,696,480 个额外 IPv4 下界仍为历史样本。[腾讯云查询接口](https://cloud.tencent.com/document/product/1552/120408) |
+| TAG 预览与零候选回读 | `[edgeone]` 的全部已配置目标为 4 个 Lighthouse 和 1 个 ECS。首次预览 0 可删、0 跳过、0 未读。按该零候选预览确认，保持 EdgeOne 开关，操作 `1bfcb8d07229f97d6c57b33e5c53e0f8` 于 10:53:04–10:53:20 完成。WebUI 显示已清空，正式结果 API 返回 `completed / cleared=true`。每个目标均为 `readback_verified=true`、`authorized_rows=0`、`requests_sent=0`、`confirmed_deleted=0`、`remaining_rows=0`。再次只读预览得到下表相同的规则数和版本。 |
+
+| 平台与本地目标 ID | 预览前后保留规则数 | 预览前后快照版本 | 命中 EdgeOne TAG／实际删除 |
+|---|---:|---|---|
+| Lighthouse 1 | 8 → 8 | `189` → `189` | 0／0 |
+| Lighthouse 2 | 13 → 13 | `115` → `115` | 0／0 |
+| Lighthouse 3 | 12 → 12 | `105` → `105` | 0／0 |
+| ECS 4 | 7 → 7 | API 预览无版本号 | 0／0 |
+| Lighthouse 5 | 7 → 7 | `50` → `50` | 0／0 |
+
+**首轮待补**　需要已启用源站防护的测试站点及指定的隔离 Lighthouse 目标，才能以新快照复算 88 条候选，核对风险额度并验证组合端口真实创建、回读、带版本删除及压缩后的覆盖与收窄。新版确认、实际生效和换版峰值还需要真实待更新窗口。四平台 TAG 实际删除需各自带可删除测试规则的目标和授权范围。首轮 Lighthouse 与 ECS 仅验证空 TAG 回读，CVM 与 SWAS 未配置，均无删除 RequestId。
+
+#### 2026-12-08 · 指定站点与 Lighthouse 目标复验
+
+用户指定 `kyleworks.com`、上海 `lhins-3j99jcrw`、`TCP 80,443`，随后确认可临时应用复算后的 88 条候选，验收回读后撤除测试新增规则。
+
+| 项目 | 实际结果 |
+|---|---|
+| TEO 当前版 | API Explorer 以控制台身份查询成功。RequestId `c85d6754-4f01-44f3-a258-d1041c0b0885`，`Status=online`，当前版 `gaz-0.0.5-20261130`，`IsPlaned=false`，`NextOriginACL=null`。同版控制台公开网段为 272 个 IPv4、178 个 IPv6。本次测算和写入确认范围为 IPv4。 |
+| Lighthouse 实测前快照 | `DescribeFirewallRules` 读到 8 条、`FirewallVersion=189`，RequestId `f3936e0d-e38f-4952-972a-d1cf77129379`。 |
+| 组合端口真实创建与回读 | API Explorer 按版本 `189` 新建且仅新建文档保留地址 `192.0.2.73/32` 的 `TCP ACCEPT 80,443` 测试行，描述为 `[edgeone] Build9 Step8 20261208 test-only`。创建 RequestId `25bc8a32-e64e-4d1f-9001-e80b93814d78`。独立回读 9 条／版本 `190`，云端端口原值为 `443,80`，仍是一条物理行。回读 RequestId `4edc00e0-8b59-43a9-bc46-891e88b85a69`。 |
+| Lighthouse TAG 实际删除 | v3.0.5 仅预览目标 1，显示版本 `190`、可删测试行 1 条、其他保留 8 条。确认执行 `ba61fb48b2968a04b189ae7bf0dc0402`，`requests_sent=1`、`confirmed_deleted=1`、`absent_rows=1`、`remaining_rows=0`、`readback_verified=true`。Lighthouse 正式 Provider 按回读的端口原值和快照版本删除，容器日志记录 RequestId `c8e3c303-5ea5-4bf2-9a42-a4e92fa9a446`。独立回读恢复 8 条／版本 `191`，RequestId `2155de14-50b6-492a-a855-d9b008df9078`。本项已取得 Lighthouse 实际删除证据，CVM、SWAS、ECS 的实际删除仍待补。 |
+| 88 条候选复算 | 使用版本 `191` 的目标现有占用、当前 IPv4 网段及两条已覆盖的 DNS 地址。独立前缀测算与 `v3.0.5` 纯规划器一致，无损需 208 条。有损计划 88 条，每行 `TCP 80,443`，544 项原始授权见证，计划峰值 96，保留 4 个名额且借用 0。两端口合并去重后额外 24,056,800 个 IPv4，最长连续额外段 1,459,968 个地址，候选最宽前缀为 `/10`。用该精确额度和 `2^32` 两档得到相同结果，未使用历史样本代替本轮输入。 |
+| 实机正式 Dry Run | 在 KCS Aliyun 用相同 v3.0.5 镜像和隔离 SQLite 启动回环临时实例，仅保留目标 1 和适用的两条 DNS 规则。总同步暂停。Lighthouse S0 读取 8 条成功，DNS 数据完整。FWAlizer 原 CAM 凭据查询 TEO 被拒，`AuthFailure.UnauthorizedOperation`，RequestId `cfcb7312-7a54-4a6c-861f-0195f4c5ed78`。比对已保存的密钥标识后确认其归属 `AutoLighthouseFirewallUpdateTool`（CAM 子用户 `26144808`），该子用户现有关联策略仅为 Lighthouse。Dry Run 显示 `data_unavailable`、`snapshot_incomplete`、新增计划 0。此时正式同步仍暂停，88 条候选尚未写入。当前版覆盖实测需该子用户获得站点级 `teo:DescribeOriginACL`。[腾讯云 CAM 授权粒度](https://cloud.tencent.com/document/product/598/99327) |
+
+权限被拒的临时实例在 `enabled=false` 且 `last_round=null` 时停止，容器及隔离 SQLite 已移除。当时主实例复核 `status=ok`，总同步和 DNS 启用，EdgeOne 关闭且站点列表为空，目标 1 压缩关闭、额度 0、无需复查。
+
+#### 2026-12-08 · 补权后当前版正式写入与撤除
+
+用户已补 CAM 授权并要求继续。KCS Aliyun 再次使用相同 `v3.0.5` 镜像、回环端口及独立 SQLite 创建临时实例，仅配置 `lhins-3j99jcrw` 和该目标的两条 DNS 规则。实例压缩额度设为本次确认值 24,056,800。下列时间均为 UTC+8。
+
+| 项目 | 实际结果 |
+|---|---|
+| 写入前正式 Dry Run | 临时实例总同步暂停。DNS 和 EdgeOne 数据完整，预检 `clear`，无地址冲突。当前版 `gaz-0.0.5-20261130`，无待更新版。基线只读云快照版本 `191`、8 条原规则、`[edgeone]` 匹配 0。产品模拟确认常态预算 88、新增 88、其他来源新增 0、峰值 96、借用 0、额外 24,056,800，无阻断。 |
+| 单轮正式同步 | 11:29:32 完成，1 个目标发生变更，确认新增 88、删除 0、失败 0。持久化同步日志显示首次尝试的 S1 范围完整、无法实施 0、自动清理候选 0。正式站点查询 RequestId `a2e8b5a4-a592-48db-aef9-f25faf36fb0d`。腾讯云操作审计确认 11:29:31 的 `CreateFirewallRules` 由 `AutoLighthouseFirewallUpdateTool` 对指定实例发起，RequestId `af0fcf7e-aed4-4a0d-830c-fc64d61c91bb`。 |
+| 写后覆盖 | 暂停临时实例后读取版本 `192` 的云快照。96 条物理规则中，88 条 `[edgeone]` 规则按 CIDR、协议、端口集合和描述与已确认计划逐条匹配，其他规则 8 条。独立归并实际云 CIDR，确认 TCP 80 和 443 均覆盖当前版全部 208 个归并网段，额外地址仍为 24,056,800。站点状态接口在暂停后显示 `no_coverage`，暂停发布新配置会清空上一代运行时覆盖证明。该接口读数采集于暂停后，覆盖验收依据为同步 S1 日志与独立云快照。 |
+| 手动撤除与最终快照 | 仅撤除已与计划逐条匹配的 88 条。操作 `69b277f0a67592dfbc969e69e2797970` 于 11:29:38 完成，`requests_sent=1`、`confirmed_deleted=88`、`absent_rows=88`、`remaining_rows=0`、`readback_verified=true`。产品日志与腾讯云操作审计的删除 RequestId 一致，均为 `2dd264b7-cb05-4ae5-ac46-d8e93291a363`。独立 `DescribeFirewallRules` RequestId `b586f242-2def-4650-8bed-5e92a6d95650` 读到版本 `193`、8 条、EdgeOne TAG 零残留。与版本 `191` 的原 8 条逐字段一致。 |
+| 实机收尾 | 临时容器和隔离 SQLite 已移除。主实例返回 `status=ok`，总同步与 DNS 启用，EdgeOne 关闭且站点列表为空，目标 1 压缩关闭、额度 0、无需复查。CAM 授权由用户添加，实测已生效。 |
+
+当前版真实压缩写入、回读全覆盖和验收后手动撤除通过。正式轮未遇到待更新版，保留位借用、换版确认、新版实际生效、自动收窄及旧版自动清理待补。CVM、SWAS 和 ECS 的实际 TAG 删除仍待指定测试资源。 [腾讯云操作审计](https://console.cloud.tencent.com/cloudaudit)
 
 <a name="build8-step17-link"></a>
 

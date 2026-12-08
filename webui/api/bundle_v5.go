@@ -18,7 +18,8 @@ type bundleV5Compression struct {
 	Region         string `json:"region"`
 	ResourceID     string `json:"resource_id"`
 	Enabled        bool   `json:"enabled"`
-	ExtraIPv4Allow int64  `json:"extra_ipv4_allow"`
+	ExtraIPv4Allow *int64 `json:"extra_ipv4_allow,omitempty"`
+	ReservedRules  *int   `json:"reserved_rules,omitempty"`
 }
 
 // bundleV5 是导出使用的完整配置包。字段集合 = v4 + lighthouse_compression。
@@ -41,6 +42,7 @@ type bundleV5WireCompression struct {
 	ResourceID     *string `json:"resource_id"`
 	Enabled        *bool   `json:"enabled"`
 	ExtraIPv4Allow *int64  `json:"extra_ipv4_allow"`
+	ReservedRules  *int    `json:"reserved_rules"`
 }
 
 type bundleV5Wire struct {
@@ -86,7 +88,9 @@ func checkBundleV5Presence(w *bundleV5Wire) error {
 			e.add(prefix+".region", item.Region != nil)
 			e.add(prefix+".resource_id", item.ResourceID != nil)
 			e.add(prefix+".enabled", item.Enabled != nil)
-			e.add(prefix+".extra_ipv4_allow", item.ExtraIPv4Allow != nil)
+			if item.ReservedRules == nil {
+				e.add(prefix+".extra_ipv4_allow", item.ExtraIPv4Allow != nil)
+			}
 		}
 	}
 	if e.Total > 0 {
@@ -134,16 +138,20 @@ func validateAndNormalizeBundleV5(wire *bundleV5Wire) (*checkedBundle, error) {
 			return nil, badRequest(fmt.Sprintf(
 				"lighthouse_compression[%d].cloud_type 只支持 tc_lighthouse", i))
 		}
-		if item.Region == nil || item.ResourceID == nil || item.Enabled == nil || item.ExtraIPv4Allow == nil {
-			// 正常已由 presence 检查拦截；这里是防御内部接线错误。
-			return nil, badRequest(fmt.Sprintf("lighthouse_compression[%d] 字段不完整", i))
+		if item.ReservedRules != nil && item.ExtraIPv4Allow != nil {
+			return nil, badRequest(fmt.Sprintf("lighthouse_compression[%d] 不能同时指定规则预留量与旧版 IPv4 额度", i))
+		}
+		var legacyLimit int64
+		if item.ExtraIPv4Allow != nil {
+			legacyLimit = *item.ExtraIPv4Allow
 		}
 		normalized, nerr := config.NormalizeLighthouseCompression(config.LighthouseCompression{
 			CloudType:      cloudType,
 			Region:         *item.Region,
 			ResourceID:     *item.ResourceID,
 			Enabled:        *item.Enabled,
-			ExtraIPv4Allow: *item.ExtraIPv4Allow,
+			ExtraIPv4Allow: legacyLimit,
+			ReservedRules:  item.ReservedRules,
 		})
 		if nerr != nil {
 			return nil, importFieldError("lighthouse_compression", i, nerr)
@@ -179,12 +187,17 @@ func toBundleV5(snapshot *config.BusinessSnapshot, exportedAt time.Time) bundleV
 	base := toBundleV4(snapshot, exportedAt)
 	compression := make([]bundleV5Compression, 0, len(snapshot.LighthouseCompression))
 	for _, item := range snapshot.LighthouseCompression {
+		var legacyLimit *int64
+		if item.ReservedRules == nil {
+			legacyLimit = &item.ExtraIPv4Allow
+		}
 		compression = append(compression, bundleV5Compression{
 			CloudType:      string(item.CloudType),
 			Region:         item.Region,
 			ResourceID:     item.ResourceID,
 			Enabled:        item.Enabled,
-			ExtraIPv4Allow: item.ExtraIPv4Allow,
+			ExtraIPv4Allow: legacyLimit,
+			ReservedRules:  item.ReservedRules,
 		})
 	}
 	return bundleV5{

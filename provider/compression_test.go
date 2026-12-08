@@ -157,6 +157,58 @@ func TestBuild9S2CapacityBoundaries(t *testing.T) {
 	if bad.Mode != CompressionModeBlocked || bad.ExpectedAfter != 97 {
 		t.Fatalf("清理后 97 应阻断: %+v", bad)
 	}
+
+	reserve := 2
+	input := CompressionCapacityInput{
+		ReservedRules: &reserve, S0Rows: 98, PendingExtra: 2,
+		HasPendingVersion: true, PendingFingerprint: "fp", CleanupFingerprint: "fp",
+		ExpectedCleanupRows: 2, CleanupTrusted: true,
+	}
+	limited := EvaluateCompressionCapacity(input)
+	if limited.Mode != CompressionModeBorrow || limited.NormalCap != 98 ||
+		limited.Peak != 100 || limited.Borrowed != 2 || limited.ExpectedAfter != 98 {
+		t.Fatalf("预留 2 条，峰值 100 且清理回到 98 应允许借用：%+v", limited)
+	}
+	input.ExpectedCleanupRows = 1
+	limited = EvaluateCompressionCapacity(input)
+	if limited.Mode != CompressionModeBlocked || limited.ExpectedAfter != 99 {
+		t.Fatalf("预留 2 条，清理后仍占用预留应阻断：%+v", limited)
+	}
+}
+
+func TestBuild9S2ConfiguredReserveChangesCompression(t *testing.T) {
+	in := LighthouseCompressionInput{
+		Config:   CompressionConfig{Enabled: true},
+		Snapshot: compressionTestSnapshot(94),
+		Sites: []EdgeOneSitePlanInput{
+			compressionSiteInput("zone-a", []string{"10.0.0.0/32", "10.0.0.2/32"}, "TCP", "443"),
+		},
+		OtherNewRows: 1,
+	}
+	for _, tc := range []struct {
+		reserved, wantBudget, wantRows int
+		wantExtra                      uint64
+	}{
+		{reserved: 0, wantBudget: 5, wantRows: 2},
+		{reserved: 3, wantBudget: 2, wantRows: 2},
+		{reserved: 4, wantBudget: 1, wantRows: 1, wantExtra: 2},
+		{reserved: 5, wantBudget: 0, wantRows: 0},
+	} {
+		t.Run(fmt.Sprintf("reserve_%d", tc.reserved), func(t *testing.T) {
+			in.Config.ReservedRules = &tc.reserved
+			plan := runCompressionPlan(t, in)
+			if plan.Capacity.NormalBudget != tc.wantBudget || plan.Capacity.Reserved != tc.reserved {
+				t.Fatalf("容量：%+v", plan.Capacity)
+			}
+			if tc.wantRows == 0 {
+				if plan.Selected != nil || plan.Capacity.Mode != CompressionModeBlocked {
+					t.Fatalf("没有名额应阻断：%+v", plan)
+				}
+			} else if plan.Selected == nil || len(plan.Selected.AddRows) != tc.wantRows || plan.Risk.ExtraIPv4 != tc.wantExtra {
+				t.Fatalf("压缩方案：%+v", plan)
+			}
+		})
+	}
 }
 
 func TestBuild9S2RiskCrossPortAndResidue(t *testing.T) {
@@ -975,5 +1027,12 @@ func TestBuild9S2Synthetic218Prefixes(t *testing.T) {
 	in.Config.ExtraIPv4Limit--
 	if plan := runCompressionPlan(t, in); plan.Selected != nil || plan.Incomplete {
 		t.Fatalf("额度 131 必须完整规划后拒绝: selected=%t incomplete=%t", plan.Selected != nil, plan.Incomplete)
+	}
+	reserved := config.DefaultLighthouseReservedRules
+	in.Config.ReservedRules = &reserved
+	if plan := runCompressionPlan(t, in); plan.Selected == nil || plan.Incomplete ||
+		len(plan.Selected.AddRows) != 88 || plan.Risk.ExtraIPv4 != 132 {
+		t.Fatalf("自动计算应在搜索预算内找到同一最优候选: selected=%t incomplete=%t risk=%d",
+			plan.Selected != nil, plan.Incomplete, plan.Risk.ExtraIPv4)
 	}
 }

@@ -127,14 +127,26 @@ func TestBuild9S7CompressionLifecycle(t *testing.T) {
 	if initial.Enabled {
 		t.Fatal("binding enabled compression")
 	}
-	step7Compression(t, f, true, 2)
+	settingsPath := fmt.Sprintf("/api/targets/%d/lighthouse-compression", f.targetIDs[0])
+	step7JSON(t, f, "PUT", settingsPath, map[string]any{"enabled": true, "reserved_rules": 0}, 200, nil)
+	unreserved, code := f.dryRun()
+	if code != 200 || len(unreserved.ExecutionUnits) != 1 {
+		t.Fatalf("zero reserve dryrun=%d %+v", code, unreserved)
+	}
+	noReserve := unreserved.ExecutionUnits[0].Compression
+	if !noReserve.AutomaticRisk || noReserve.Reserved != 0 || noReserve.NormalCap != 100 ||
+		noReserve.AddRows != 2 || noReserve.ExtraIPv4 == nil || *noReserve.ExtraIPv4 != 0 {
+		t.Fatalf("zero reserve should avoid expansion: %+v", noReserve)
+	}
+	step7JSON(t, f, "PUT", settingsPath, map[string]any{"enabled": true, "reserved_rules": 4}, 200, nil)
 	before, _ := f.status()
 	preview, code := f.dryRun()
 	if code != 200 || len(preview.ExecutionUnits) != 1 {
 		t.Fatalf("dryrun=%d %+v", code, preview)
 	}
 	c := preview.ExecutionUnits[0].Compression
-	if !c.Enabled || c.Assumed || c.AddRows != 1 || c.Peak == nil || *c.Peak != 96 || c.ExtraIPv4 == nil || *c.ExtraIPv4 != 2 {
+	if !c.Enabled || c.Assumed || !c.AutomaticRisk || c.Reserved != 4 ||
+		c.AddRows != 1 || c.Peak == nil || *c.Peak != 96 || c.ExtraIPv4 == nil || *c.ExtraIPv4 != 2 {
 		t.Fatalf("lossy plan=%+v", c)
 	}
 	if _, create, del := f.cloud.totalLHCounts(); create+del != 0 {
@@ -166,15 +178,15 @@ func TestBuild9S7CompressionLifecycle(t *testing.T) {
 	f.pause()
 	f.restart()
 	var saved struct {
-		Enabled   bool  `json:"enabled"`
-		Allowance int64 `json:"extra_ipv4_allow"`
+		Enabled       bool `json:"enabled"`
+		ReservedRules *int `json:"reserved_rules"`
 	}
 	step7JSON(t, f, "GET", fmt.Sprintf("/api/targets/%d/lighthouse-compression", f.targetIDs[0]), nil, 200, &saved)
-	if !saved.Enabled || saved.Allowance != 2 {
+	if !saved.Enabled || saved.ReservedRules == nil || *saved.ReservedRules != 4 {
 		t.Fatalf("restart=%+v", saved)
 	}
 	step7MutateInstance(f, func(i *step16Instance) { i.Rules = append(i.Rules, step7ManualRows(99)[95:]...) })
-	step7Compression(t, f, false, 0)
+	step7JSON(t, f, "PUT", settingsPath, map[string]any{"enabled": false, "reserved_rules": 4}, 200, nil)
 	step7Pending(t, f, true)
 	step7Round(t, f, true)
 	inst, _ = f.cloud.instanceSnapshot("lhins-step16-a")

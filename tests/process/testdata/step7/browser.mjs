@@ -9,10 +9,10 @@ async function api(path, body) {
   assert(r.ok, path + ' status=' + r.status)
   return r.json()
 }
-async function setAllowance(cdp, value) {
+const reserveInput = `[...document.querySelectorAll('.n-form-item')].find(e => e.innerText.includes('预留防火墙规则数'))?.querySelector('input')`
+async function setReserve(cdp, value) {
   await evalJS(cdp, `(() => {
-    const item = [...document.querySelectorAll('.n-form-item')].find(e => e.innerText.includes('额外放行 IPv4 上限'))
-    const input = item.querySelector('input')
+    const input = ${reserveInput}
     input.focus(); input.select()
   })()`)
   await cdp.send('Input.insertText', { text: String(value) })
@@ -45,17 +45,21 @@ async function run(cdp) {
   await clickText(cdp,'button','前往实例设置')
   await waitText(cdp,'保存实例压缩设置')
   await waitFor(cdp,`[...document.querySelectorAll('button')].some(e=>e.innerText.trim()==='保存实例压缩设置'&&!e.disabled)`)
-  await setAllowance(cdp,2)
+  assert(await evalJS(cdp, `${reserveInput}?.value === '4'`), 'default reserve is not 4')
+  assert(!(await bodyText(cdp)).includes('别名 1'), 'single target showed an unexplained alias')
+  await setReserve(cdp,0)
   await toggleCompression(cdp)
   await exactButton(cdp,'保存实例压缩设置')
   await waitText(cdp,'确认启用实例策略压缩')
+  await waitText(cdp,'预留 0 条防火墙规则')
   await exactButton(cdp,'取消')
   assert(!(await api('/api/targets/1/lighthouse-compression')).enabled,'cancel saved settings')
+  await setReserve(cdp,4)
   await exactButton(cdp,'保存实例压缩设置')
   await exactButton(cdp,'确认保存实例设置',true)
   await waitText(cdp,'实例压缩设置已保存')
   const settings=await api('/api/targets/1/lighthouse-compression')
-  assert(settings.enabled&&settings.extra_ipv4_allow===2,'settings not saved')
+  assert(settings.enabled&&settings.reserved_rules===4,'settings not saved')
   const settingsPuts=cdp.events.filter(e=>e.method==='Network.requestWillBeSent'&&e.params.request.method==='PUT'&&e.params.request.url===app+'/api/targets/1/lighthouse-compression').length
   assert(settingsPuts===1,'duplicate settings save: '+settingsPuts)
   await sleep(350)

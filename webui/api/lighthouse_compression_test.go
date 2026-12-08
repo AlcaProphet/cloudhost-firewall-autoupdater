@@ -31,7 +31,8 @@ func TestBuild9S1CompressionAPIAndAliases(t *testing.T) {
 	first := e.seedTarget(t, config.CloudTCLighthouse, "ap-guangzhou", "lhins-a")
 
 	got := getCompression(t, e, first)
-	if got.Enabled || got.ExtraIPv4Allow != 0 || got.PendingReview || len(got.TargetIDs) != 1 {
+	if got.Enabled || got.ExtraIPv4Allow != 0 || got.PendingReview || len(got.TargetIDs) != 1 ||
+		got.ReservedRules == nil || *got.ReservedRules != config.DefaultLighthouseReservedRules {
 		t.Fatalf("新实例默认值错误: %+v", got)
 	}
 
@@ -96,6 +97,11 @@ func TestBuild9S1CompressionValidation(t *testing.T) {
 		{"负数", compressionPath(lighthouse), `{"enabled":true,"extra_ipv4_allow":-1}`, http.StatusBadRequest},
 		{"超界", compressionPath(lighthouse), fmt.Sprintf(`{"enabled":true,"extra_ipv4_allow":%d}`, config.MaxLighthouseExtraIPv4+1), http.StatusBadRequest},
 		{"小数", compressionPath(lighthouse), `{"enabled":true,"extra_ipv4_allow":1.5}`, http.StatusBadRequest},
+		{"预留为空", compressionPath(lighthouse), `{"enabled":true,"reserved_rules":null}`, http.StatusBadRequest},
+		{"预留为负数", compressionPath(lighthouse), `{"enabled":true,"reserved_rules":-1}`, http.StatusBadRequest},
+		{"预留超界", compressionPath(lighthouse), `{"enabled":true,"reserved_rules":101}`, http.StatusBadRequest},
+		{"预留为小数", compressionPath(lighthouse), `{"enabled":true,"reserved_rules":1.5}`, http.StatusBadRequest},
+		{"同时提供旧额度与预留", compressionPath(lighthouse), `{"enabled":true,"extra_ipv4_allow":0,"reserved_rules":0}`, http.StatusBadRequest},
 		{"未知字段", compressionPath(lighthouse), `{"enabled":true,"extra_ipv4_allow":1,"x":2}`, http.StatusBadRequest},
 		{"不存在目标", compressionPath(999999), `{"enabled":true,"extra_ipv4_allow":0}`, http.StatusNotFound},
 	} {

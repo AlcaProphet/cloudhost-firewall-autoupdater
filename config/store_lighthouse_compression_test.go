@@ -25,8 +25,8 @@ func TestBuild9S1NewStoreCompressionDefaults(t *testing.T) {
 		!rawTableExists(t, path, "lighthouse_compression_state") {
 		t.Fatal("新库必须创建压缩配置与状态表")
 	}
-	if got := rawUserVersion(t, path); got != 3 {
-		t.Fatalf("user_version = %d, want 3", got)
+	if got := rawUserVersion(t, path); got != schemaMigrationVersion {
+		t.Fatalf("user_version = %d, want %d", got, schemaMigrationVersion)
 	}
 	settings, err := store.LoadLighthouseCompressionSettings()
 	if err != nil || len(settings) != 0 {
@@ -88,7 +88,7 @@ func TestBuild9S1CompressionPersistsAndResets(t *testing.T) {
 	if _, found, _ := store.LoadLighthouseCompressionState(item); found {
 		t.Fatal("reset 后状态残留")
 	}
-	if rawUserVersion(t, path) != 3 {
+	if rawUserVersion(t, path) != schemaMigrationVersion {
 		t.Fatal("reset 不得清除 user_version")
 	}
 }
@@ -119,8 +119,8 @@ func TestBuild9S1V2DatabaseDefaultsOff(t *testing.T) {
 	}
 	store := openStoreAt(t, path)
 	defer closeStore(t, store)
-	if got := rawUserVersion(t, path); got != 3 {
-		t.Fatalf("升级后 user_version = %d, want 3", got)
+	if got := rawUserVersion(t, path); got != schemaMigrationVersion {
+		t.Fatalf("升级后 user_version = %d, want %d", got, schemaMigrationVersion)
 	}
 	settings, err := store.LoadLighthouseCompressionSettings()
 	if err != nil || len(settings) != 0 {
@@ -128,6 +128,40 @@ func TestBuild9S1V2DatabaseDefaultsOff(t *testing.T) {
 	}
 	if !rawTableExists(t, path, "lighthouse_compression_settings") {
 		t.Fatal("升级后必须创建压缩配置表")
+	}
+}
+
+func TestBuild9S1V3DatabaseKeepsLegacyRiskAndPersistsZeroReserve(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.db")
+	db := rawDB(t, path)
+	if _, err := db.Exec(`CREATE TABLE lighthouse_compression_settings (
+		cloud_type TEXT NOT NULL, region TEXT NOT NULL, resource_id TEXT NOT NULL,
+		enabled INTEGER NOT NULL, extra_ipv4_allow INTEGER NOT NULL, updated_at TEXT NOT NULL,
+		PRIMARY KEY (cloud_type, region, resource_id));
+		INSERT INTO lighthouse_compression_settings VALUES ('tc_lighthouse','gz','lhins-a',1,7,'fixture');
+		PRAGMA user_version = 3;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store := openStoreAt(t, path)
+	settings, err := store.LoadLighthouseCompressionSettings()
+	if err != nil || len(settings) != 1 || !settings[0].Enabled ||
+		settings[0].ExtraIPv4Allow != 7 || settings[0].ReservedRules != nil {
+		t.Fatalf("迁移后应沿用旧版 IPv4 额度：%+v err=%v", settings, err)
+	}
+	zero := 0
+	item := settings[0]
+	item.ExtraIPv4Allow, item.ReservedRules = 0, &zero
+	saveCompressionForTest(t, store, item)
+	closeStore(t, store)
+
+	store = openStoreAt(t, path)
+	defer closeStore(t, store)
+	settings, err = store.LoadLighthouseCompressionSettings()
+	if err != nil || len(settings) != 1 || settings[0].ReservedRules == nil || *settings[0].ReservedRules != 0 {
+		t.Fatalf("重启后应保留显式 0：%+v err=%v", settings, err)
 	}
 }
 

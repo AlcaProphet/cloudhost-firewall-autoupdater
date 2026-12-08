@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+
+	"github.com/alcaprophet/cloudhost-firewall-autoupdater/config"
 )
 
 type compressionCoverOption struct {
@@ -143,14 +145,14 @@ func (p compressionPlanner) planLossy(ctx context.Context, groups []compressionA
 	}
 	budget := compressionSearchBudget{ctx: ctx, remaining: maxStates}
 	baseRows := len(p.in.Snapshot.Rules) + p.in.OtherNewRows
-	normalBudget := max(0, compressionNormalCap-baseRows)
+	normalBudget := max(0, config.LighthouseFirewallRuleLimit-config.LighthouseReservedRules(p.in.Config.ReservedRules)-baseRows)
 	rowBudget := normalBudget
 	limit := uint64(p.in.Config.ExtraIPv4Limit)
 	narrowing := p.risk.oldExtra.count() > limit
 	if narrowing {
 		p.in.AssessCleanup = nil
 	} else if p.pending && p.in.AssessCleanup != nil && strings.TrimSpace(p.in.PendingFingerprint) != "" {
-		rowBudget = max(0, compressionHardCap-baseRows)
+		rowBudget = max(0, config.LighthouseFirewallRuleLimit-baseRows)
 	}
 	var roots []*compressionCoverTree
 	rejections := make(map[string]bool)

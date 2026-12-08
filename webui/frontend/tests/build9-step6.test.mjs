@@ -8,7 +8,7 @@ const { nextTick } = require('vue')
 const turn = () => new Promise(resolve => setImmediate(resolve))
 const target = (id = 1, resource_id = 'lh-a') => ({ id, cloud_type: 'tc_lighthouse', region: 'ap-test', resource_id })
 const targets = [target(), target(2), target(3, 'lh-b'), { ...target(4), cloud_type: 'tc_cvm' }]
-const cfg = (overrides = {}) => ({ ...target(), enabled: false, extra_ipv4_allow: 0, pending_review: false, pending_since: '', target_ids: [1, 2], ...overrides })
+const cfg = (overrides = {}) => ({ ...target(), enabled: false, extra_ipv4_allow: 0, reserved_rules: 4, pending_review: false, pending_since: '', target_ids: [1, 2], ...overrides })
 const site = { zone_id: 'zone-a', target_ids: [2], protocol: 'TCP', ports: '80,443', address_family: 'ipv4' }
 const puts = e => e.calls.filter(([, opts]) => opts?.method === 'PUT')
 const posts = e => e.calls.filter(([, opts]) => opts?.method === 'POST')
@@ -30,26 +30,32 @@ function cleanup(request, store = storage()) {
   return mount('components/EdgeOneCleanup.vue', request, { props: { targets, edgeEnabled: true }, storage: store })
 }
 test('B9S6 实例读取别名和全部站点；开启必须确认，取消零写入，显式 0 可保存', async () => {
-  const e = editor(async (url, opts) => url === '/api/edgeone/sites' ? { sites: [site] } : cfg(opts?.method === 'PUT' ? { enabled: true } : {}))
+  const e = editor(async (url, opts) => url === '/api/edgeone/sites' ? { sites: [site] } : cfg(opts?.method === 'PUT' ? { enabled: true, reserved_rules: 0 } : {}))
   await e.mounted()
+  assert.equal(e.s.reservedRules.value, 4)
+  assert.match(e.inspect().text, /2 条目标记录指向此实例/)
+  assert.match(e.inspect().text, /常态上限为 96 条/)
+  e.s.reservedRules.value = 0
   e.s.enabled.value = true
   e.s.requestSave()
   assert.equal(e.s.confirming.value, true)
   assert.equal(puts(e).length, 0)
   assert.match(e.inspect().text, /zone-a.*TCP \/ 80,443/)
-  assert.match(e.inspect().text, /尚未测得容量与放行范围/)
+  assert.match(e.inspect().text, /预留 0 条防火墙规则/)
+  assert.match(e.inspect().text, /常态上限为 100 条/)
+  assert.match(e.inspect().text, /可能绕过 EdgeOne/)
   e.s.confirming.value = false
   assert.equal(puts(e).length, 0)
   e.s.requestSave()
   await e.s.save()
-  assert.deepEqual(JSON.parse(puts(e)[0][1].body), { enabled: true, extra_ipv4_allow: 0 })
+  assert.deepEqual(JSON.parse(puts(e)[0][1].body), { enabled: true, reserved_rules: 0 })
   assert.equal(e.s.config.value.target_ids.join(','), '1,2')
 })
-test('B9S6 非法或缺失额度不提交；读取失败不允许保存', async () => {
+test('B9S6 非法或缺失预留量不提交；读取失败不允许保存', async () => {
   const e = editor(); await e.mounted()
-  for (const allowance of [null, -1, 1.5, 4294967297]) { e.s.allowance.value = allowance; e.s.requestSave() }
+  for (const reserve of [null, -1, 1.5, 101]) { e.s.reservedRules.value = reserve; e.s.requestSave() }
   assert.equal(puts(e).length, 0)
-  assert.match(e.s.error.value, /明确输入/)
+  assert.match(e.s.error.value, /请输入 0～100 的整数/)
   const failed = editor(async () => { throw new Error('fixture') }); await failed.mounted(); failed.s.requestSave()
   assert.equal(puts(failed).length, 0)
 })
@@ -61,20 +67,20 @@ test('B9S6 实例保存单在途、关闭后待复查可见；卸载后晚到不
   assert.equal(puts(e).length, 1)
   pending.resolve(cfg({ pending_review: true, pending_since: '2026-11-23' })); await first
   assert.match(e.inspect().text, /关闭后待复查/)
-  assert.match(e.inspect().text, /关闭开关不会立即撤销云端放行/)
+  assert.match(e.inspect().text, /云端旧放行可能仍有残留/)
   const late = deferred(), x = editor(() => late.promise), task = x.mounted(); x.unmount(); late.resolve(cfg()); await task
   assert.equal(x.s.config.value, null)
 })
 test('B9S6 新绑、改绑、多实例及别名即时提示；过时读取不能覆盖新选择', async () => {
   const old = deferred()
-  const e = mount('components/LighthouseBindingHints.vue', async url => url.includes('/1/') ? old.promise : cfg({ resource_id: 'lh-b', enabled: true, extra_ipv4_allow: 42 }), { props: { targets, targetIds: [1, 2, 3, 4] } })
+  const e = mount('components/LighthouseBindingHints.vue', async url => url.includes('/1/') ? old.promise : cfg({ resource_id: 'lh-b', enabled: true, reserved_rules: 7 }), { props: { targets, targetIds: [1, 2, 3, 4] } })
   assert.equal(e.s.instances.value.length, 2)
   assert.match(e.inspect().text, /状态未知/)
   assert.match(e.inspect().text, /绕过 EdgeOne/)
   e.inspect({ targetIds: [3] }); await nextTick(); await turn()
   old.resolve(cfg()); await turn()
   assert.equal(e.s.states.value[1], undefined)
-  assert.match(e.inspect().text, /已开启.*42/)
+  assert.match(e.inspect().text, /已开启.*预留 7 条规则/)
   assert.equal(puts(e).length, 0)
   assert.equal(posts(e).length, 0)
 })
@@ -96,6 +102,10 @@ test('B9S6 模拟区分有效、假设、未知和退出残留；零和 null 显
   assert.match(e.inspect().text, /有效规划/)
   assert.match(e.inspect().text, /预计清理后空位 4/)
   assert.match(e.inspect().text, /TCP \/ 443.*192.0.2.4/)
+  const automatic = e.inspect({ compression: compression({ automatic_risk: true, reserved: 0, normal_cap: 100 }) }).text
+  assert.match(automatic, /常态上限 100，预留 0 条/)
+  assert.match(automatic, /峰值额外 IPv4 8/)
+  assert.doesNotMatch(automatic, /风险额度/)
   const assumed = e.inspect({ compression: compression({ assumed: true, enabled: false, pending_review: true, peak: null, risk_limit: 0 }) }).text
   assert.match(assumed, /假设启用的只读测算/)
   assert.match(assumed, /共存峰值 未知/)
@@ -196,15 +206,15 @@ test('B9S6 进度读取断开后继续回读；离页旧响应不更新 UI', asy
   const read = x.s.readResult(); x.unmount(); late.resolve(op({ cleared: true })); await read
   assert.equal(x.s.operation.value.cleared, false)
 })
-test('B9S6 v5 服务端预览列出开启实例和额度，原文件未经改写才确认导入', async () => {
+test('B9S6 v5 服务端预览列出开启实例和预留量，原文件未经改写才确认导入', async () => {
   const file = new File(['{"version":5,"original":"bytes"}'], 'v5.json')
-  const e = mount('views/Settings.vue', async url => url.endsWith('/preview') ? { version: 5, compression_enabled_count: 1, lighthouse_compression: [{ ...cfg({ enabled: true, extra_ipv4_allow: 123 }), target_count: 2 }] } : {})
+  const e = mount('views/Settings.vue', async url => url.endsWith('/preview') ? { version: 5, compression_enabled_count: 1, lighthouse_compression: [{ ...cfg({ enabled: true, reserved_rules: 0 }), target_count: 2 }] } : {})
   await e.s.importConfig({ target: { files: [file], value: 'x' } })
   assert.equal(posts(e).length, 1)
   assert.equal(posts(e)[0][0], '/api/config/import/preview')
   assert.equal(posts(e)[0][1].body, file)
   assert.match(e.inspect().text, /显式开启 1 个物理实例/)
-  assert.match(e.inspect().text, /lh-a：额外放行 IPv4 上限 123/)
+  assert.match(e.inspect().text, /lh-a：\s*预留 0 条防火墙规则/)
   await e.s.confirmImport()
   assert.equal(posts(e)[1][0], '/api/config/import')
   assert.equal(posts(e)[1][1].body, file)

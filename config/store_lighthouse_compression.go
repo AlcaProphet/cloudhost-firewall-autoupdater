@@ -19,7 +19,7 @@ const lighthouseCompressionTimeLayout = time.RFC3339Nano
 // 结果按物理身份稳定排序；空表返回非 nil 空切片，保证 v5 导出为 [] 而不是 null。
 func loadLighthouseCompressionSettings(ctx context.Context, q DBTX) ([]LighthouseCompression, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT cloud_type, region, resource_id, enabled, extra_ipv4_allow
+		SELECT cloud_type, region, resource_id, enabled, extra_ipv4_allow, reserved_rules
 		FROM lighthouse_compression_settings
 		ORDER BY cloud_type, region, resource_id`)
 	if err != nil {
@@ -32,7 +32,7 @@ func loadLighthouseCompressionSettings(ctx context.Context, q DBTX) ([]Lighthous
 		var raw LighthouseCompression
 		var enabled int
 		var cloudType string
-		if err := rows.Scan(&cloudType, &raw.Region, &raw.ResourceID, &enabled, &raw.ExtraIPv4Allow); err != nil {
+		if err := rows.Scan(&cloudType, &raw.Region, &raw.ResourceID, &enabled, &raw.ExtraIPv4Allow, &raw.ReservedRules); err != nil {
 			return nil, err
 		}
 		raw.CloudType = CloudType(cloudType)
@@ -99,14 +99,15 @@ func (s *Store) SaveLighthouseCompressionTx(ctx context.Context, tx *sql.Tx, c L
 	now := time.Now().UTC().Format(lighthouseCompressionTimeLayout)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO lighthouse_compression_settings
-			(cloud_type, region, resource_id, enabled, extra_ipv4_allow, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+			(cloud_type, region, resource_id, enabled, extra_ipv4_allow, reserved_rules, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(cloud_type, region, resource_id) DO UPDATE SET
 			enabled = excluded.enabled,
 			extra_ipv4_allow = excluded.extra_ipv4_allow,
+			reserved_rules = excluded.reserved_rules,
 			updated_at = excluded.updated_at`,
 		string(normalized.CloudType), normalized.Region, normalized.ResourceID,
-		boolToInt(normalized.Enabled), normalized.ExtraIPv4Allow, now,
+		boolToInt(normalized.Enabled), normalized.ExtraIPv4Allow, normalized.ReservedRules, now,
 	); err != nil {
 		return err
 	}
@@ -240,11 +241,11 @@ func loadLighthouseCompressionSetting(ctx context.Context, q DBTX, c LighthouseC
 	var out LighthouseCompression
 	var enabled int
 	err := q.QueryRowContext(ctx, `
-		SELECT cloud_type, region, resource_id, enabled, extra_ipv4_allow
+		SELECT cloud_type, region, resource_id, enabled, extra_ipv4_allow, reserved_rules
 		FROM lighthouse_compression_settings
 		WHERE cloud_type = ? AND region = ? AND resource_id = ?`,
 		string(c.CloudType), c.Region, c.ResourceID,
-	).Scan(&out.CloudType, &out.Region, &out.ResourceID, &enabled, &out.ExtraIPv4Allow)
+	).Scan(&out.CloudType, &out.Region, &out.ResourceID, &enabled, &out.ExtraIPv4Allow, &out.ReservedRules)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LighthouseCompression{}, false, nil
 	}

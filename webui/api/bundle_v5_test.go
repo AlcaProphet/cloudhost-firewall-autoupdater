@@ -18,9 +18,24 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 func TestBuild9S1V5RoundTripPreview(t *testing.T) {
+	t.Run("旧版额度", func(t *testing.T) { testBuild9S1V5RoundTripPreview(t, nil, 123) })
+	t.Run("显式不预留", func(t *testing.T) {
+		zero := 0
+		testBuild9S1V5RoundTripPreview(t, &zero, 0)
+	})
+}
+
+func testBuild9S1V5RoundTripPreview(t *testing.T, reserved *int, legacyLimit int64) {
+	t.Helper()
 	e := newTestEnv(t)
 	id := e.seedTarget(t, config.CloudTCLighthouse, "ap-guangzhou", "lhins-a")
-	if w := e.do(t, http.MethodPut, compressionPath(id), `{"enabled":true,"extra_ipv4_allow":123}`); w.Code != http.StatusOK {
+	req := map[string]any{"enabled": true}
+	if reserved == nil {
+		req["extra_ipv4_allow"] = legacyLimit
+	} else {
+		req["reserved_rules"] = *reserved
+	}
+	if w := e.do(t, http.MethodPut, compressionPath(id), mustJSON(t, req)); w.Code != http.StatusOK {
 		t.Fatalf("保存失败: %d %s", w.Code, w.Body.String())
 	}
 
@@ -42,7 +57,8 @@ func TestBuild9S1V5RoundTripPreview(t *testing.T) {
 	}
 	if preview.Version != 5 || preview.CompressionEntriesCount != 1 || preview.CompressionEnabledCount != 1 ||
 		preview.CompressionDefaultDisabled || preview.LighthouseCompression[0].TargetCount != 1 ||
-		preview.LighthouseCompression[0].ExtraIPv4Allow != 123 {
+		preview.LighthouseCompression[0].ExtraIPv4Allow != legacyLimit ||
+		!equalReserve(preview.LighthouseCompression[0].ReservedRules, reserved) {
 		t.Fatalf("预览摘要错误: %+v", preview)
 	}
 	if e.applyCount() != beforeApply {
@@ -64,13 +80,21 @@ func TestBuild9S1V5RoundTripPreview(t *testing.T) {
 		t.Fatalf("导入后目标 = %+v err=%v", targets, err)
 	}
 	got := getCompression(t, e, targets[0].ID)
-	if !got.Enabled || got.ExtraIPv4Allow != 123 || got.PendingReview {
+	if !got.Enabled || got.ExtraIPv4Allow != legacyLimit || got.PendingReview || !equalReserve(got.ReservedRules, reserved) {
 		t.Fatalf("v5 往返未保留设置: %+v", got)
 	}
 	if state := e.snapshot(); state == nil || len(state.Config.LighthouseCompression) != 1 ||
-		state.Config.LighthouseCompression[0].ExtraIPv4Allow != 123 {
+		state.Config.LighthouseCompression[0].ExtraIPv4Allow != legacyLimit ||
+		!equalReserve(state.Config.LighthouseCompression[0].ReservedRules, reserved) {
 		t.Fatalf("v5 导入未发布运行时: %+v", state)
 	}
+}
+
+func equalReserve(got, want *int) bool {
+	if want == nil {
+		return got == nil
+	}
+	return got != nil && *got == *want
 }
 
 func TestBuild9S1V5RejectsInvalid(t *testing.T) {

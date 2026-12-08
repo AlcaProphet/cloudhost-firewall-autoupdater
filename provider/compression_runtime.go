@@ -591,10 +591,10 @@ func VerifyCompressionReadback(in LighthouseCompressionInput, rep CompressionRep
 			break
 		}
 	}
-	if len(in.Snapshot.Rules) > compressionHardCap {
+	if len(in.Snapshot.Rules) > config.LighthouseFirewallRuleLimit {
 		out.Reasons = append(out.Reasons, CompressionBlocker{
 			Code:    CompressionBlockedHardQuota,
-			Message: fmt.Sprintf("实际规则数 %d 超过硬上限 %d", len(in.Snapshot.Rules), compressionHardCap),
+			Message: fmt.Sprintf("实际规则数 %d 超过硬上限 %d", len(in.Snapshot.Rules), config.LighthouseFirewallRuleLimit),
 		})
 	}
 	out.Reasons = sortCompressionBlockers(out.Reasons)

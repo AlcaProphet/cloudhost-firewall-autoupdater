@@ -3,6 +3,7 @@ package syncer
 import (
 	"strings"
 
+	"github.com/alcaprophet/cloudhost-firewall-autoupdater/config"
 	"github.com/alcaprophet/cloudhost-firewall-autoupdater/provider"
 )
 
@@ -13,24 +14,19 @@ import (
 // cctx 的 Plan 已由与正式相同的 buildCompressionPlan 计算。disabled 时再以
 // 假设启用副本生成只读测算，实际计划仍保持关闭态。
 func dryRunCompressionForUnit(state *RuntimeState, exec targetExecution, baseInput provider.TargetPlanInput, cctx *compressionContext) DryRunCompression {
-	out := emptyDryRunCompression()
+	out := cctx.dryRunUnknown()
 	if cctx == nil {
 		return out
 	}
 	snapshot := baseInput.Snapshot
-	out.Applicable = true
-	out.Enabled = cctx.Enabled
-	out.PendingReview = cctx.Pending.PendingReview
-	out.PendingKnown = cctx.PendingKnown
 	out.S0Rows = len(snapshot.Rules)
-	out.RiskLimit = int64Ptr(cctx.riskLimit())
 	if cctx.Coverage.RiskKnown {
 		out.CurrentExtraIPv4 = uint64Ptr(cctx.Coverage.ExtraIPv4)
 		out.ExtraIPv4 = out.CurrentExtraIPv4
 		out.MaxExtraRun = uint64Ptr(cctx.Coverage.MaxExtraRun)
 		out.PerPort = append([]provider.CompressionPortRisk{}, cctx.Coverage.PerPort...)
 	}
-	out.ReservedRestored = boolPtr(len(snapshot.Rules) <= 96)
+	out.ReservedRestored = boolPtr(len(snapshot.Rules) <= cctx.normalCap())
 	current := cctx
 	if !cctx.Enabled && len(cctx.Eligible) > 0 {
 		out.Assumed = true
@@ -46,7 +42,9 @@ func dryRunCompressionForUnit(state *RuntimeState, exec targetExecution, baseInp
 	out.Mode = current.Plan.Capacity.Mode
 	out.OtherNewRows = current.Plan.Capacity.OtherNewRows
 	out.AddRows = len(current.compressionAddActions())
-	out.RiskLimit = int64Ptr(current.riskLimit())
+	if current.Settings.ReservedRules == nil || current.Selected != nil && current.Plan.Risk.Complete {
+		out.RiskLimit = int64Ptr(current.riskLimit())
+	}
 	out.Blockers = append([]provider.CompressionBlocker{}, current.Blockers...)
 	out.Warnings = append([]provider.CompressionBlocker{}, current.Plan.Warnings...)
 	out.Rows = dryRunCompressionRows(current.Selected)
@@ -93,6 +91,11 @@ func (c *compressionContext) dryRunUnknown() DryRunCompression {
 	out.Enabled = c.Enabled
 	out.PendingReview = c.Pending.PendingReview
 	out.PendingKnown = c.PendingKnown
-	out.RiskLimit = int64Ptr(c.Settings.ExtraIPv4Allow)
+	out.NormalCap = c.normalCap()
+	out.Reserved = config.LighthouseReservedRules(c.Settings.ReservedRules)
+	out.AutomaticRisk = c.Settings.ReservedRules != nil
+	if !out.AutomaticRisk {
+		out.RiskLimit = int64Ptr(c.Settings.ExtraIPv4Allow)
+	}
 	return out
 }

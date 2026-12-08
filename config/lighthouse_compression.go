@@ -8,13 +8,37 @@ import (
 // Lighthouse 实例级 EdgeOne 策略压缩配置（Build9 Step 1）。
 //
 // 身份键固定为 cloud_type + region + resource_id（TargetIdentity）：同实例的
-// 本地别名与全部绑定站点共享同一份开关与额度，其他实例相互独立。
+// 本地目标与全部绑定站点共享同一份设置。ReservedRules 为 nil 时沿用旧版 IPv4 额度。
 type LighthouseCompression struct {
 	CloudType      CloudType `json:"cloud_type"`
 	Region         string    `json:"region"`
 	ResourceID     string    `json:"resource_id"`
 	Enabled        bool      `json:"enabled"`
 	ExtraIPv4Allow int64     `json:"extra_ipv4_allow"`
+	ReservedRules  *int      `json:"reserved_rules,omitempty"`
+}
+
+const (
+	LighthouseFirewallRuleLimit    = 100
+	DefaultLighthouseReservedRules = 4
+)
+
+// LighthouseReservedRules 为旧设置及未配置实例提供默认预留量，保留显式 0。
+func LighthouseReservedRules(value *int) int {
+	if value == nil {
+		return DefaultLighthouseReservedRules
+	}
+	return *value
+}
+
+func copyLighthouseCompression(dst, src []LighthouseCompression) {
+	for i, item := range src {
+		if item.ReservedRules != nil {
+			value := *item.ReservedRules
+			item.ReservedRules = &value
+		}
+		dst[i] = item
+	}
 }
 
 // MaxLighthouseExtraIPv4 是额外放行额度上限：IPv4 全地址数 2^32。
@@ -37,7 +61,7 @@ type LighthouseCompressionState struct {
 
 // NormalizeLighthouseCompression 归一化并校验一条实例压缩配置。
 //
-// 只接受腾讯云 Lighthouse；额度允许 0（仅无损），上限为 IPv4 全地址数。
+// 只接受腾讯云 Lighthouse；旧设置的 IPv4 额度和新设置的规则预留量分别校验。
 // 不检查该实例当前是否仍有目标引用，引用闭包由完整业务快照统一校验。
 func NormalizeLighthouseCompression(c LighthouseCompression) (LighthouseCompression, error) {
 	cloudType, err := NormalizeCloudType(string(c.CloudType))
@@ -59,12 +83,17 @@ func NormalizeLighthouseCompression(c LighthouseCompression) (LighthouseCompress
 		return LighthouseCompression{}, invalidField("extra_ipv4_allow",
 			fmt.Sprintf("必须是 0～%d 的整数", MaxLighthouseExtraIPv4))
 	}
+	if c.ReservedRules != nil && (*c.ReservedRules < 0 || *c.ReservedRules > LighthouseFirewallRuleLimit) {
+		return LighthouseCompression{}, invalidField("reserved_rules",
+			fmt.Sprintf("必须是 0～%d 的整数", LighthouseFirewallRuleLimit))
+	}
 	return LighthouseCompression{
 		CloudType:      cloudType,
 		Region:         region,
 		ResourceID:     resourceID,
 		Enabled:        c.Enabled,
 		ExtraIPv4Allow: c.ExtraIPv4Allow,
+		ReservedRules:  c.ReservedRules,
 	}, nil
 }
 

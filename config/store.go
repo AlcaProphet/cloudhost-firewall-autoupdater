@@ -326,9 +326,10 @@ var singleRowTables = []string{"alert_email", "alert_webhook", "alert_policy", "
 // 版本 3 对应 Build9 Step 1：新增 Lighthouse 实例级策略压缩的两张表。
 // 该版本没有额外数据迁移，表由 schemaSQL 在同一个初始化事务内创建；提升版本
 // 是为了让旧二进制在降级时拒绝打开新库，避免旧 reset/import 留下孤儿压缩行。
+// 版本 4 增加实例级规则预留量。NULL 保留旧设置的 IPv4 额度语义。
 // 标记、实际数据写入与 Schema 变更在同一事务内提交，失败时一起回滚；
 // reset 只清业务表，保留该标记，因此 reset 后的空设置使用新默认值。
-const schemaMigrationVersion = 3
+const schemaMigrationVersion = 4
 
 // initTables 在**单个事务**内建立/迁移 Schema（Build7 §4.2）。
 //
@@ -507,6 +508,11 @@ func loadSettingValueTx(ctx context.Context, tx *sql.Tx, key string) (string, bo
 //
 // 任何一步失败都返回错误并中止启动（Issue6 A17 口径），绝不带着不完整 Schema 运行。
 func migrateSchemaTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := ensureColumnTx(ctx, tx, "lighthouse_compression_settings", "reserved_rules",
+		fmt.Sprintf("ALTER TABLE lighthouse_compression_settings ADD COLUMN reserved_rules INTEGER CHECK (reserved_rules BETWEEN 0 AND %d)",
+			LighthouseFirewallRuleLimit)); err != nil {
+		return err
+	}
 	if _, err := ensureColumnTx(ctx, tx, "rules", "enable_ipv6",
 		"ALTER TABLE rules ADD COLUMN enable_ipv6 INTEGER DEFAULT 0"); err != nil {
 		return err
