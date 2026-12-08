@@ -32,7 +32,7 @@
 - **模块路径**：`github.com/alcaprophet/cloudhost-firewall-autoupdater`
 - **仓库名称**：`cloudhost-firewall-autoupdater`
 - **产品与兼容标识**：产品显示名、二进制名、`FWALIZER_DATA_DIR` 部署变量、数据目录及 GHCR 镜像继续使用 `FWAlizer` / `fwalizer`，避免破坏保留的部署边界
-- **Go 版本**：`go 1.27.3`（源码构建最低补丁要求；CI/Docker 固定该版本）
+- **Go 版本**：`go 1.27.4`（源码构建最低补丁要求；CI/Docker 固定该版本）
 - **平台约束**：仅支持 **Linux 与 macOS 13+**（平台文件 build tag 精确为 `linux || darwin`）；**不支持 Windows**（Windows pidfile 实现与 `%APPDATA%` 数据目录分支已移除，`GOOS=windows` 构建按预期失败）；构建与发布面向 `linux/amd64`
 - **文档定位与优先级**：编码前先阅读本文件（强要求）。设计记录见 [Design5.md](HistoryDocs/Design5.md)（已归档，非强制，供参考）；Build6/Build7 为已完成的历史构建记录；阶段维护记录见 [Issue9.md](HistoryDocs/Issue9.md)；已实施合同与历史步骤见 [Issue7.md](HistoryDocs/Issue7.md)（Step 0～5 主体已实施，§12.5 记录 R7-01～R7-07 本地复核收口）；问题历史见 [Issue5.md](HistoryDocs/Issue5.md) 与 [Issue6.md](HistoryDocs/Issue6.md)；人工验收清单见 [ProdTestList.md](ProdTestList.md)；历史文档（Design1-4、Build1-5、Issue1-4）见 [HistoryDocs/](HistoryDocs)
 - **Build6 已完成构建（历史记录）**：目标形态固定为 WebUI 单二进制 + SQLite。截至 2026-09-27，Step 0～7 已验收通过。Step 5 的工程实现、本地自动门禁、浏览器人工回归及真实云/DNS/同步链路已经完成并由用户确认真机通过；跨实例不同自增历史的人工交叉导入因当前无该使用场景而免除（底层 ID 映射仍由自动化覆盖）。Step 7 的自动补测、统一验收门禁、真实二进制/Docker 容器验收与文档闭环已完成，并按用户确认的最小边界修复 Issue6 A10/A5/A7/A6/A8；**在此之后按用户一次性授权完成 Issue6 批次 1（A1、A12）、批次 3（A20、A16）、批次 2（A2）、批次 4（A3、A18、A13、A15 与 A11 接口部分）、批次 5（A4、A9、A14、A17）、批次 6（A11 收尾）与批次 7（A19、A8 文档收口）**，批次 8（低风险清理）亦已完成，Issue6 §2.1 状态表为权威记录。远端 GitHub Actions 已取得真实结果（tag `v2.0.0` → 运行 `36300428681` 成功，含远端 `go test -race -v ./...`，并真实推送 `ghcr.io/alcaprophet/fwalizer:2.0.0`），Issue5 O5-02 已关闭。真实 Email/SMTP/收件箱与 Webhook 的人工验收（原 `ProdTestList.md` PT-B6-08/09）经用户 2026-09-27 明确决定跳过、由用户自行处理，属**人工验收免除**（沿用 PT-B6-04 先例），不阻塞 Step 7，**但这两个外部链路仍无真实通过结论，不得写成已经通过**。
@@ -249,7 +249,7 @@
 - Run 记录 ticker 实际使用的 `time.Duration`；纯配置通知只有 interval 实际变化才 Reset，同间隔保存保留剩余等待，不额外立即同步。间隔变更从 Run 处理最新状态时重新计时，不取消在途轮；普通配置通知只承诺最终状态，真实 false→true 恢复另由 `pendingResume` 保留。
 - 定时/手动轮返回后（含 failed/partial/idle）按最新 interval Reset，保留完整轮后等待；启动/恢复仍在轮前创建/重置 ticker，不新增任意两轮的统一最小间隔。排队的显式手动 trigger 仍可在当前轮完成后立即执行，各轮在单一 Run 中串行。
 - true→false Stop；false→false 不操作 ticker；最终为 true 且 Run 观察到 false→true 或有尚未消费恢复标记时，始终用最新 interval Reset，立即同步并清空既有排队 trigger，保留 Stop 门控。一次消费前多个恢复合并为一轮，最终暂停时不补轮；标记在补轮前与最新状态同锁消费，补轮期间的新恢复留待下一次处理。启动消费此前标记，由最终状态决定启动轮，避免重复补轮。ticker/trigger 的普通轮准入前遇到既有标记则转入恢复处理，检查后新增边沿属于下一批；不承诺 select 绝对优先级，不取消已开始轮次。“最终暂停不补轮”以状态消费的决策点为准。
-- 当前 Go 1.27.3 合同使用同步 timer channel；asynctimerchan 已在 Go 1.27 移除，不加入 stale-tick drain 或旧 timer channel 兼容分支。
+- Go 1.27 使用同步 timer channel；asynctimerchan 已在 Go 1.27 移除，不加入 stale-tick drain 或旧 timer channel 兼容分支。
 - Build8 Step 8 双源调度（2026-11-12 用户裁决 A）：保留唯一 `Run` 正式入口，DNS 与 EdgeOne 各自维护 next_due/ticker；首次启用、新站点、手动触发、总暂停恢复进入同一准入点。只让「启用 + 到期 + 预检准入」的来源写入；仅 EdgeOne 到期可为双开预检查询 DNS，但不写 DNS、不重置 DNS 到期；仅 DNS 到期可复用有效 EdgeOne 快照，过期或配置/凭据/计划切换时间到达时刷新查询，但不写 EdgeOne、不重置 EdgeOne 到期。EdgeOne 查询/确认未知的只读复查使用 `1m→2m→4m…` 指数退避，上限 `min(EdgeOneInterval, 1h)`，成功/新站点/手动/首次启用后重置。配置发布会话与冲突、确认、缓存等状态写入共用协调器稳定区，旧轮次写入前必须校验捕获的 RuntimeState 与 ConfigEpoch；不取消已准入的云写入，不新增持久化代次表。EdgeOne 到期、首次启用、新站点、手动触发和总暂停恢复必须实际查询；仅 DNS 到期可复用仍有效的快照。强制查询失败时，仍在当前间隔内且未到计划切换时间的最后成功快照可继续使用并记录查询错误；过期/失效缓存不得当作完整输入。reset、完整导入和删除站点必须清除对应的进程内 EdgeOne 缓存、站点状态、覆盖摘要和确认内存证据。 查询失败返回后、以及预检使用复用快照前，均按当时的时间复核缓存；到期或跨过已观察到的计划切换时间即按不完整输入处理。有效缓存回退保留实际查询时间和失败诊断；EdgeOne 本轮到期且查询失败仍按退避结算，仅 DNS 到期时不调整 EdgeOne 调度。
 - Build8 Step 8 双源输入与派发（2026-11-13）：全局预检使用适用域名实际取得的全部有效 A/AAAA；目标规划单独按规则地址族筛选，两侧继续复用本轮冻结输入。物理目标归并后，只派发本轮到期且通过预检的来源所绑定的目标，按实际派发目标计算冷却与汇总，共享目标保留两侧完整期望。
 - 优雅退出：收到 `SIGTERM`/`SIGINT` 后，完成当前轮次再退出
@@ -288,7 +288,7 @@
 ## 八、Docker 约束
 
 - 基础镜像：`alpine:3.24`
-- 编译镜像：`golang:1.27.3-alpine`，编译阶段设置 `GOTOOLCHAIN=local`
+- 编译镜像：`golang:1.27.4-alpine`，编译阶段设置 `GOTOOLCHAIN=local`
 - `CGO_ENABLED=0` 静态编译（Docker 构建）
 - 非 root 用户运行（`adduser -D appuser`）
 - 日志输出到 stdout（Text 格式，`docker logs` 查看）
@@ -385,7 +385,7 @@
 - 推送 tag（如 `v1.0.0`）时自动构建 Docker 镜像推送到 **ghcr.io**
 - 镜像命名：`ghcr.io/alcaprophet/fwalizer:<tag>`
 - 构建平台：`linux/amd64`
-- CI 的 setup-go 固定 `1.27.3`，构建环境设置 `GOTOOLCHAIN=local`；云 SDK 更新若要求更高版本应显式失败，再单独决定升级，不隐式切换工具链。
+- CI 的 setup-go 固定 `1.27.4`，构建环境设置 `GOTOOLCHAIN=local`；云 SDK 更新若要求更高版本应显式失败，再单独决定升级，不隐式切换工具链。
 - Go 漏洞发布门禁（I9-R02，用户裁决 B）：SDK 自动更新与真实前端构建之后、镜像构建推送之前执行 `go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...`，扫描器由当前工具链构建、版本固定，不进入产品运行依赖。使用默认文本/符号级判定；可达漏洞、工具执行错误或漏洞数据库不可用均阻止发布，不使用 JSON/SARIF 输出的成功退出码替代漏洞判定。仅模块级且未导入漏洞包的公告不自动升级为此门禁的阻断项；精简二进制扫描的模块级回退不能称为已证实符号可达。此门禁不自动升级工具链，不改变七条 SDK 更新策略，本地 `make all` 不自动执行联网扫描。
 - CI Action 原生使用 Node24：checkout/setup-go/setup-node 为 v7，setup-buildx/login 为 v4，metadata 为 v6，build-push 为 v7；这与前端固定 Node24.21.0 是不同层次。setup-go 显式使用 `go.sum` 作为缓存依据，setup-node 关闭自动包管理器缓存，避免运行时升级顺带改变缓存策略。
 - CI job 总预算30分钟；完整Go测试步骤预算15分钟（含编译与所有包），命令显式 `-timeout=5m` 约束每包测试二进制；Go漏洞检查、真实DNS仅编译步骤各预算5分钟。外层job预算可先于步骤预算到期；这些预算不改变产品请求/关闭时限，不保证任意子孙进程的硬退出时间，也不修改本地Make入口或测试夹具已有更窄预算。

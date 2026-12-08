@@ -165,7 +165,7 @@ docker compose ps
 
 ## 从源码运行与开发
 
-适用于 Linux 或 macOS 13+。准备 Go `1.27.3` 或更新版本、Node.js 和 npm，然后在仓库目录执行。
+适用于 Linux 或 macOS 13+。准备 Go `1.27.4` 或更新版本、Node.js 和 npm，然后在仓库目录执行。
 
 ```bash
 make build && ./fwalizer
