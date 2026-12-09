@@ -2,12 +2,47 @@ package syncer
 
 import (
 	"strings"
+	"time"
 
 	"github.com/alcaprophet/cloudhost-firewall-autoupdater/config"
+	"github.com/alcaprophet/cloudhost-firewall-autoupdater/dns"
 	"github.com/alcaprophet/cloudhost-firewall-autoupdater/provider"
 )
 
-// 本文件只构造 Dry Run 的压缩只读预览；不写库、不写缓存、不发事件。
+// 全量模拟与实例测算共用只读输入及压缩结果转换。
+
+// readPreviewSnapshot 由持有 dryRunMu 的预览入口调用，共享同云产品的读取冷却。
+func (s *Syncer) readPreviewSnapshot(p provider.Provider) (provider.RuleSnapshot, error) {
+	if s.dryRunNextRead == nil {
+		s.dryRunNextRead = make(map[config.CloudType]time.Time)
+	}
+	cloud := p.CloudType()
+	s.sleep(time.Until(s.dryRunNextRead[cloud]))
+	snapshot, err := p.GetSnapshot()
+	s.dryRunNextRead[cloud] = time.Now().Add(rateLimitInterval(cloud))
+	return snapshot, err
+}
+
+func previewTargetPlanInput(state *RuntimeState, exec targetExecution, baseSites []config.EdgeOneSite, snapshot provider.RuleSnapshot, resolved map[int][]dns.ResolvedIP, dnsErrors map[int]string) provider.TargetPlanInput {
+	tag := ""
+	if len(exec.edgeSites) > 0 {
+		tag = state.Config.EdgeOneTag
+	}
+	return provider.TargetPlanInput{
+		CloudType:         exec.provider.CloudType(),
+		Tag:               state.Config.Tag,
+		OtherTag:          state.Config.EdgeOneTag,
+		EdgeOneTag:        tag,
+		CoverageOnlyTag:   coverageOnlyTagForState(state),
+		Rules:             exec.rules,
+		EdgeOneSites:      edgeOneInputsForPreview(baseSites, exec.edgeData),
+		Resolved:          resolved,
+		DNSErrors:         dnsErrors,
+		Snapshot:          snapshot,
+		ProtectedPrefixes: protectedPrefixesForExec(exec),
+		ProtectedUnknown:  protectedUnknownForExec(exec),
+	}
+}
 
 // dryRunCompressionForUnit 按正式同一输入填充 execution_units[].compression。
 //

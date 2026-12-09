@@ -6,6 +6,7 @@ import {
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import LighthouseBindingHints from '../components/LighthouseBindingHints.vue'
 import EdgeOneCleanup from '../components/EdgeOneCleanup.vue'
+import EdgeOneCompressionDetails from '../components/EdgeOneCompressionDetails.vue'
 import { request } from '../api'
 import { cloudLabelMap } from '../constants'
 import { targetCoverageLabel, targetCoverageReasons } from '../edgeoneCoverage'
@@ -30,6 +31,7 @@ const loadError = ref('')
 const toggling = ref(false)
 const edgeStatus = ref<EdgeOneStatus | null>(null)
 const statusError = ref('')
+const compressionRevision = ref(0)
 
 const edgeEnabled = computed(() => settings.value.edgeone_enabled === 'true')
 const targetsByID = computed(() => new Map(targets.value.map(target => [target.id, target])))
@@ -65,6 +67,7 @@ function coverageTargetLabel(item: EdgeOneSiteStatus['coverage'][number]): strin
 }
 
 async function loadAll() {
+  compressionRevision.value++
   const sequence = ++loadSequence
   loading.value = true
   loadError.value = ''
@@ -110,6 +113,7 @@ function currentVersionConfirmationLabel(value: boolean | null): string {
 }
 
 async function loadSites() {
+  compressionRevision.value++
   const sequence = ++loadSequence
   try {
     const data = await request<{ sites: EdgeOneSite[] }>('/api/edgeone/sites')
@@ -133,6 +137,7 @@ async function toggleEdgeOne() {
     })
     if (!pageActive) return
     settings.value = { ...settings.value, edgeone_enabled: next ? 'true' : 'false' }
+    compressionRevision.value++
     message.success(next ? 'EdgeOne 回源已启用' : 'EdgeOne 回源已关闭')
   } catch (e: any) {
     if (pageActive) message.error(`切换失败: ${e.message}`)
@@ -307,6 +312,10 @@ onMounted(async () => {
       </NSpace>
     </NCard>
 
+    <EdgeOneCompressionDetails
+      :targets="targets" :sites="sites" :edge-enabled="edgeEnabled" :revision="compressionRevision"
+      :config-epoch="edgeStatus?.config_epoch" :process-started-at="edgeStatus?.process_started_at"
+    />
     <EdgeOneCleanup :targets="targets" :edge-enabled="edgeEnabled" @changed="loadAll(); loadStatus()" />
 
     <NCard title="站点运行状态" size="small" style="margin-top: 16px">

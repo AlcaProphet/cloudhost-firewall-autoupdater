@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { NAlert, NDataTable } from 'naive-ui'
+import { NAlert } from 'naive-ui'
 import type { DryRunCompression } from '../types'
 const props = defineProps<{ compression: DryRunCompression; dataComplete: boolean }>()
 const number = (value: number | null | undefined) => value == null ? '未知' : value.toLocaleString()
@@ -22,11 +22,6 @@ const rangeGroups = computed(() => portRisks.value.filter(risk => risk.ExtraIPv4
 const rangeCount = computed(() => rangeGroups.value.reduce((total, risk) => total + (risk.ranges?.length ?? 0), 0))
 const rangesIncomplete = computed(() => portRisks.value.some(risk => risk.ExtraIPv4 > 0 && risk.ranges == null))
 
-const columns = [
-  { title: '协议', key: 'protocol' }, { title: '端口', key: 'port' }, { title: 'CIDR', key: 'cidr' },
-  { title: '使用方式', key: 'reused', render: (r: { reused: boolean }) => r.reused ? '复用' : '拟新增' },
-  { title: '表示', key: 'lossy', render: (r: { lossy: boolean }) => r.lossy ? '有损扩张' : '无损' },
-]
 </script>
 <template>
   <div style="margin-top: 12px; line-height: 1.9; overflow-wrap: anywhere">
@@ -75,7 +70,7 @@ const columns = [
         </template>
       </div>
     </template>
-    <NDataTable v-if="compression.rows.length" :columns="columns" :data="compression.rows" :scroll-x="600" />
+    <RouterLink to="/edgeone">前往 EdgeOne 回源查看压缩 CIDR 明细</RouterLink>
   </div>
 </template>
 

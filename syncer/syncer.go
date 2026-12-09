@@ -1143,7 +1143,7 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 		resp.Warnings = append(resp.Warnings, "暂无域名规则，请先在域名规则页配置")
 	}
 
-	edgeData := s.previewEdgeOneData(state)
+	edgeData := s.previewEdgeOneData(state, state.Config.EdgeOneSites)
 	if len(edgeData) > 0 {
 		for _, item := range edgeData {
 			if item.transitionReadErr != "" {
@@ -1180,10 +1180,8 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 		}
 		cctx := s.compressionContextFor(state, dryExec)
 		baseSites := targetSites
-		baseSiteInputs := edgeOneInputsForPreview(targetSites, edgeData)
 		if cctx != nil {
 			baseSites = cctx.BaseSites
-			baseSiteInputs = edgeOneInputsForPreview(baseSites, edgeData)
 		}
 		if len(targetRules) == 0 && len(targetSites) == 0 {
 			for _, id := range group.targetIDs {
@@ -1215,13 +1213,8 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 			}
 		}
 
-		// 只读冷却与正式 Dry Run 一致；一次物理目标只读取一份 S0。
-		if s.dryRunNextRead == nil {
-			s.dryRunNextRead = make(map[config.CloudType]time.Time)
-		}
-		s.sleep(time.Until(s.dryRunNextRead[group.primary.CloudType()]))
-		snapshot, err := group.primary.GetSnapshot()
-		s.dryRunNextRead[group.primary.CloudType()] = time.Now().Add(rateLimitInterval(group.primary.CloudType()))
+		// 一次物理目标只读取一份 S0。
+		snapshot, err := s.readPreviewSnapshot(group.primary)
 		if err != nil {
 			for _, id := range group.targetIDs {
 				rules := dryRunTargetRules(state, id)
@@ -1293,26 +1286,8 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 				}
 			}
 		}
-		protected := protectedPrefixesForExec(dryExec)
-		protectedUnknown := protectedUnknownForExec(dryExec)
-		tag := ""
-		if len(targetSites) > 0 {
-			tag = state.Config.EdgeOneTag
-		}
-		baseInput := provider.TargetPlanInput{
-			CloudType:         group.primary.CloudType(),
-			Tag:               state.Config.Tag,
-			OtherTag:          state.Config.EdgeOneTag,
-			EdgeOneTag:        tag,
-			CoverageOnlyTag:   coverageOnlyTagForState(state),
-			Rules:             targetRules,
-			EdgeOneSites:      baseSiteInputs,
-			Resolved:          resolved,
-			DNSErrors:         dnsErrors,
-			Snapshot:          snapshot,
-			ProtectedPrefixes: protected,
-			ProtectedUnknown:  protectedUnknown,
-		}
+		baseInput := previewTargetPlanInput(state, dryExec, baseSites, snapshot, resolved, dnsErrors)
+		protected, protectedUnknown, tag := baseInput.ProtectedPrefixes, baseInput.ProtectedUnknown, baseInput.EdgeOneTag
 		plan := provider.PlanTarget(baseInput)
 		plannedAdd := len(plan.ToAdd)
 		coverageReady := plan.CoverageReady

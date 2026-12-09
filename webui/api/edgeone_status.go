@@ -51,10 +51,12 @@ func (d *Deps) handleGetEdgeOneStatus(w http.ResponseWriter, r *http.Request) {
 	syncStatus := d.Syncer.Status()
 
 	out := syncer.EdgeOneStatus{
-		Enabled:   syncStatus.EdgeOne.Enabled,
-		Effective: syncStatus.EdgeOne.Effective,
-		NextDueAt: syncStatus.EdgeOne.NextDueAt,
-		Sites:     []syncer.EdgeOneSiteStatus{},
+		Enabled:          syncStatus.EdgeOne.Enabled,
+		Effective:        syncStatus.EdgeOne.Effective,
+		NextDueAt:        syncStatus.EdgeOne.NextDueAt,
+		Sites:            []syncer.EdgeOneSiteStatus{},
+		ConfigEpoch:      syncStatus.ConfigEpoch,
+		ProcessStartedAt: syncStatus.ProcessStartedAt,
 	}
 	for _, site := range sites {
 		zone := strings.TrimSpace(site.ZoneID)

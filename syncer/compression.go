@@ -79,14 +79,7 @@ func (s *Syncer) compressionContextFor(state *RuntimeState, exec targetExecution
 		return nil
 	}
 	key := config.LighthouseCompression{CloudType: target.CloudType, Region: target.Region, ResourceID: target.ResourceID}
-	var settings config.LighthouseCompression
-	settingsFound := false
-	for _, item := range state.Config.LighthouseCompression {
-		if item.Identity() == key.Identity() {
-			settings, settingsFound = item, true
-			break
-		}
-	}
+	settings, settingsFound := compressionSettingsForIdentity(state, key.Identity())
 	pending := config.LighthouseCompressionState{CloudType: key.CloudType, Region: key.Region, ResourceID: key.ResourceID}
 	pendingFound := false
 	pendingKnown := false
@@ -127,6 +120,15 @@ func (s *Syncer) compressionContextFor(state *RuntimeState, exec targetExecution
 		BaseSites: compressionBaseSites(exec.edgeSites, enabled && exec.edgeActive),
 		Eligible:  eligible, All: all,
 	}
+}
+
+func compressionSettingsForIdentity(state *RuntimeState, identity string) (config.LighthouseCompression, bool) {
+	for _, settings := range state.Config.LighthouseCompression {
+		if settings.Identity() == identity {
+			return settings, true
+		}
+	}
+	return config.LighthouseCompression{}, false
 }
 
 // targetConfigForExecution 从运行时目标列表定位物理身份对应的配置。

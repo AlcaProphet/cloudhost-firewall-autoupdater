@@ -10,6 +10,9 @@ async function api(path, body) {
   return r.json()
 }
 const reserveInput = `[...document.querySelectorAll('.n-form-item')].find(e => e.innerText.includes('预留防火墙规则数'))?.querySelector('input')`
+const cidrDetails = `[...document.querySelectorAll('details')].find(e => e.querySelector('summary')?.innerText.trim() === '压缩 CIDR 明细')`
+const measuredPosts = cdp => cdp.events.filter(e => e.method === 'Network.requestWillBeSent' &&
+  e.params.request.method === 'POST' && e.params.request.url === app + '/api/edgeone/compression-preview')
 async function setReserve(cdp, value) {
   await evalJS(cdp, `(() => {
     const input = ${reserveInput}
@@ -42,6 +45,14 @@ async function run(cdp) {
   await navigate(cdp, app + '/#/edgeone')
   await waitText(cdp,'策略压缩已关闭')
   await waitText(cdp,'保存绑定不会开启压缩')
+  assert(await evalJS(cdp, `!(${cidrDetails}).open`), 'CIDR details open on entry')
+  assert(measuredPosts(cdp).length === 0, 'entry performed a measurement')
+  await clickText(cdp, 'summary', '压缩 CIDR 明细')
+  await waitText(cdp, '尚未测算')
+  assert(measuredPosts(cdp).length === 0, 'expanding performed a measurement')
+  await exactButton(cdp, '只读测算此实例')
+  await waitText(cdp, '该实例尚未保存压缩设置')
+  await clickText(cdp, 'summary', '压缩 CIDR 明细')
   await clickText(cdp,'button','前往实例设置')
   await waitText(cdp,'保存实例压缩设置')
   await waitFor(cdp,`[...document.querySelectorAll('button')].some(e=>e.innerText.trim()==='保存实例压缩设置'&&!e.disabled)`)
@@ -81,6 +92,22 @@ async function run(cdp) {
   await evalJS(cdp,`${ranges}.querySelector('summary').click()`)
   await waitFor(cdp,`!${ranges}.open && !${ranges}.querySelector('li')`)
   log({step:'lossy-preview',screenshot:await screenshot(cdp,'b9s7-preview')})
+  const previewCount = measuredPosts(cdp).length
+  await clickText(cdp, 'a', '前往 EdgeOne 回源查看压缩 CIDR 明细')
+  await waitText(cdp, '压缩 CIDR 明细')
+  assert(await evalJS(cdp, `!(${cidrDetails}).open && !(${cidrDetails}).querySelector('table')`), 'CIDR table rendered before expansion')
+  await clickText(cdp, 'summary', '压缩 CIDR 明细')
+  await waitText(cdp, '只读测算此实例')
+  assert(measuredPosts(cdp).length === previewCount, 'navigation or disclosure measured automatically')
+  await exactButton(cdp, '只读测算此实例')
+  await waitText(cdp, '拟新增（模拟）')
+  await waitText(cdp, '防火墙快照版本（S0）')
+  const cidrText = await evalJS(cdp, `(${cidrDetails}).querySelector('table').innerText`)
+  assert(cidrText.includes('203.0.113.0/30') && cidrText.includes('有损扩张'), 'unexpected compressed CIDR rows: ' + cidrText)
+  const measuredRequests = measuredPosts(cdp)
+  assert(measuredRequests.length === previewCount + 1, 'expected exactly one measurement per click')
+  assert(JSON.stringify(JSON.parse(measuredRequests.at(-1).params.request.postData)) === JSON.stringify({target_ids:[1]}), 'measurement targeted unexpected resources')
+  log({step:'cidr-measurement',screenshot:await screenshot(cdp,'b9s7-cidr')})
   await api('/api/sync/resume',{})
   const deadline=Date.now()+20000
   while(Date.now()<deadline){const s=await api('/api/sync/status');if(s.last_round?.added===1&&!s.round_started_at)break;await sleep(100)}

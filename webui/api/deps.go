@@ -245,6 +245,7 @@ func (d *Deps) Register(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/edgeone/sites/{zone_id}", d.handleUpdateEdgeOneSite)
 	mux.HandleFunc("DELETE /api/edgeone/sites/{zone_id}", d.handleDeleteEdgeOneSite)
 	mux.HandleFunc("GET /api/edgeone/status", d.handleGetEdgeOneStatus)
+	mux.HandleFunc("POST /api/edgeone/compression-preview", d.handleEdgeOneCompressionPreview)
 	// EdgeOne TAG 手动清理预览、一次性确认与结果查询（Build9 Step 4～5）
 	mux.HandleFunc("POST /api/edgeone/firewall-cleanup/preview", d.handleEdgeOneCleanupPreview)
 	mux.HandleFunc("POST /api/edgeone/firewall-cleanup", d.handleEdgeOneCleanupConfirm)

@@ -323,10 +323,37 @@ export interface EdgeOneSiteStatus {
 }
 
 export interface EdgeOneStatus {
+  config_epoch?: number
+  process_started_at?: string
   enabled: boolean
   effective: boolean
   next_due_at: string | null
   sites: EdgeOneSiteStatus[]
+}
+
+export interface EdgeOneCompressionPreview {
+  instance: Pick<TargetConfig, 'cloud_type' | 'region' | 'resource_id'> & { target_ids: number[] }
+  simulation: DryRunSimulation
+  module_enabled: boolean
+  config_epoch: number
+  process_started_at: string
+  configured: boolean
+  enabled: boolean
+  assumed: boolean
+  pending_review: boolean
+  pending_known: boolean
+  reserved_rules: number | null
+  residual_rows: number | null
+  computed_at: string
+  s0_revision: string
+  rules_read: number | null
+  data_complete: boolean
+  status: 'unconfigured' | 'not_applicable' | 'data_unavailable' | 'snapshot_failed' | 'blocked' | 'cleanup_only' | 'ready'
+  global_preflight: 'not_evaluated'
+  sites: (Pick<DryRunSite, 'zone_id' | 'current_version' | 'pending_version' | 'observed_at' | 'data_source' | 'data_complete' | 'reasons' | 'error'> & { cache_reused: boolean })[]
+  rows: DryRunCompression['rows']
+  blockers: DryRunCompression['blockers']
+  warnings: DryRunCompression['warnings']
 }
 
 // TestConnectionResult 连接测试结果

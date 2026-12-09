@@ -92,10 +92,12 @@ type EdgeOneSiteStatus struct {
 
 // EdgeOneStatus 是 GET /api/edgeone/status 的响应主体。
 type EdgeOneStatus struct {
-	Enabled   bool                `json:"enabled"`
-	Effective bool                `json:"effective"`
-	NextDueAt *time.Time          `json:"next_due_at"`
-	Sites     []EdgeOneSiteStatus `json:"sites"`
+	Enabled          bool                `json:"enabled"`
+	Effective        bool                `json:"effective"`
+	NextDueAt        *time.Time          `json:"next_due_at"`
+	Sites            []EdgeOneSiteStatus `json:"sites"`
+	ConfigEpoch      uint64              `json:"config_epoch"`
+	ProcessStartedAt time.Time           `json:"process_started_at"`
 }
 
 type edgeOneCacheEntry struct {

@@ -279,13 +279,13 @@ func (s *Syncer) previewDNS(state *RuntimeState) dryRunDNSData {
 }
 
 // previewEdgeOneData 只读准备站点快照与过渡保护；不写正式缓存/状态/过渡表。
-func (s *Syncer) previewEdgeOneData(state *RuntimeState) map[string]edgeOneSiteData {
+func (s *Syncer) previewEdgeOneData(state *RuntimeState, sites []config.EdgeOneSite) map[string]edgeOneSiteData {
 	out := make(map[string]edgeOneSiteData)
-	if state == nil || !state.Config.EdgeOneEnabled {
+	if !state.Config.EdgeOneEnabled {
 		return out
 	}
 	transitions, transitionErr := s.edgeOneTransitionsForRound()
-	for _, site := range state.Config.EdgeOneSites {
+	for _, site := range sites {
 		zone := strings.TrimSpace(site.ZoneID)
 		if zone == "" {
 			continue
