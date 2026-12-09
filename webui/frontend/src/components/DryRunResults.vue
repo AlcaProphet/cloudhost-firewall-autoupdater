@@ -1,16 +1,10 @@
 <script setup lang="ts">
-// Dry Run 结果展示（Issue7 §7.5）：每个已配置目标一张卡片，target_id 作为稳定 key。
-//
-// 固定口径：
-//   - 清理候选只是预览：标题必须写「满足安全门后可清理」，不得表述为确定删除；
-//   - cleanup_deferred / unsupported / conflicts 显示稳定原因文案；
-//   - 无适用规则目标只显示未调度提示，不渲染空规划表格；
-//   - 所有数组在 DTO 层恒为 []，这里只做空态展示。
 import { NCard, NDataTable, NAlert, NSpace, NStatistic, NGrid, NGi, NTag, NButton } from 'naive-ui'
 import CompressionPreview from './CompressionPreview.vue'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { DryRunExecutionUnit, DryRunPreflight, DryRunResult, DryRunSimulation, DryRunSite, PlannedRule, PlanIssue, PlanMatch } from '../types'
-import { cloudLabelMap } from '../constants'
+import { buildDryRunView, hasTargetPlan, resourceStates } from '../dryRunView'
+import type { DryRunResource } from '../dryRunView'
 
 const props = defineProps<{
   results: DryRunResult[]
@@ -22,32 +16,35 @@ const props = defineProps<{
   error: string
 }>()
 
-const units = computed(() => props.executionUnits || [])
-const unitsByKey = computed(() => new Map(units.value.map(unit => [unit.target_key, unit])))
+const view = computed(() => buildDryRunView(props.executionUnits ?? [], props.results, props.preflight))
+const stats = computed(() => view.value.stats)
 const assumedEdgeOne = computed(() => props.simulation?.mode === 'assumed_edgeone')
 const skippedEdgeOne = computed(() => props.simulation?.mode === 'skipped_no_valid_binding')
-const incompleteEdgeOnePreview = computed(() => units.value.some(unit => unit.sites.length > 0 && !unit.data_complete))
+const incompleteEdgeOnePreview = computed(() => view.value.resources.some(resource => resource.incomplete && resource.unit?.sites.length))
+const openResources = ref(new Map<string, boolean>())
+const openRecords = ref(new Set<number>())
 
-// 目标是否有任何适用来源：DNS 规则或 EdgeOne 站点。DNS 关闭或仅 EdgeOne
-// 站点时 domains 为空，不能把它误判为「无适用规则」而隐藏真实计划。
-function hasTargetPlan(item: DryRunResult): boolean {
-  return Boolean(item.domains?.length || item.edgeone_sites?.length)
+watch(() => props.results, () => {
+  openResources.value.clear()
+  openRecords.value.clear()
+})
+
+function resourceOpen(resource: DryRunResource) {
+  return openResources.value.get(resource.key) ?? resource.problem
 }
 
-const plannedTargetKeys = computed(() =>
-  new Set(props.results.filter(hasTargetPlan).map(item => item.execution_target_key)),
-)
-
-function sharedTargetKey(item: DryRunResult): string | undefined {
-  const key = item.execution_target_key
-  if (key && !hasTargetPlan(item) && plannedTargetKeys.value.has(key)) return key
+function toggleResource(resource: DryRunResource) {
+  openResources.value.set(resource.key, !resourceOpen(resource))
 }
 
-function scrollToExecutionUnit(key: string | undefined) {
-  const id = key ? unitsByKey.value.get(key)?.target_ids[0] : undefined
-  if (id !== undefined) {
-    document.getElementById(`dryrun-unit-${id}`)?.scrollIntoView({ block: 'start' })
-  }
+function toggleRecord(id: number) {
+  if (openRecords.value.has(id)) openRecords.value.delete(id)
+  else openRecords.value.add(id)
+}
+
+function knownCount(count: number, incomplete: number) {
+  if (!incomplete) return count
+  return count ? `${count}（已知）` : '未知'
 }
 
 const preflightHint = computed(() => {
@@ -81,10 +78,6 @@ const preflightHint = computed(() => {
   }
 })
 
-function versionLabel(value: string): string {
-  return value || '未知'
-}
-
 const siteReasonLabels: Record<string, string> = {
   snapshot_unavailable: '无法读取回源网段',
   snapshot_incomplete: '回源网段快照不完整',
@@ -97,36 +90,6 @@ function siteDataLabel(site: DryRunSite): string {
   const details = site.reasons.map(reason => siteReasonLabels[reason]).filter(Boolean)
   return `数据不完整（${details.join('、') || '原因未知'}）`
 }
-
-function limitLabel(unit: DryRunExecutionUnit): string {
-  if (unit.limit === null || unit.limit === undefined) return '未知'
-  return `${unit.limit}（${unit.limit_source}）`
-}
-
-// ─── 顶部统计条（目标级口径） ───
-const stats = computed(() => {
-  let desired = 0
-  let owned = 0
-  let external = 0
-  let toAdd = 0
-  let candidates = 0
-  let unsupported = 0
-  let errors = 0
-  for (const r of props.results) {
-    desired += r.desired?.length || 0
-    owned += r.satisfied_by_owned?.length || 0
-    external += r.satisfied_by_external?.length || 0
-    toAdd += r.to_add?.length || 0
-    candidates += r.cleanup_candidates?.length || 0
-    unsupported += r.unsupported?.length || 0
-    if (r.error) errors++
-  }
-  if (units.value.length) {
-    toAdd = units.value.reduce((total, unit) => total + unit.planned_add, 0)
-    candidates = units.value.reduce((total, unit) => total + unit.cleanup_candidates.length, 0)
-  }
-  return { targets: props.results.length, desired, owned, external, toAdd, candidates, unsupported, errors }
-})
 
 // 规则明细列（待新增 / 清理候选共用）
 const changeColumns = [
@@ -144,19 +107,8 @@ const desiredColumns = [
   { title: '协议', key: 'protocol' },
   { title: '端口', key: 'port' },
   { title: '动作', key: 'action' },
-  { title: '来源域名', key: 'domains' },
+  { title: '来源', key: 'sources' },
 ]
-
-function providerLabel(name: string): string {
-  const ct = name.split('(')[0]
-  return cloudLabelMap[ct] || name
-}
-
-function resourceID(name: string): string {
-  const start = name.indexOf('(')
-  const end = name.indexOf(')')
-  return start >= 0 && end > start ? name.slice(start + 1, end) : name
-}
 
 function desiredRows(rules: PlannedRule[]) {
   return (rules || []).map((r) => ({
@@ -165,7 +117,8 @@ function desiredRows(rules: PlannedRule[]) {
     protocol: r.key.protocol,
     port: r.key.port,
     action: r.key.action,
-    domains: (r.domains || []).join(', ') + (r.implementable ? '' : '（平台无法实施）'),
+    sources: [...(r.domains ?? []), ...(r.site_ids ?? []).map(site => `EdgeOne ${site}`)].join('、') +
+      (r.implementable ? '' : '（平台不支持）'),
   }))
 }
 
@@ -198,46 +151,44 @@ function emptyMatchText(source: string, hasDesired: boolean, inputIssue: string)
   return inputIssue ? `${result}（${inputIssue}）。` : `${result}。`
 }
 
-function emptyAddText(item: DryRunResult, unit: DryRunExecutionUnit | undefined, inputIssue: string): string {
-  const compression = unit?.compression
-  const compressionBlocked = compression?.applicable && !compression.assumed &&
-    (compression.mode === 'blocked' || compression.blockers.length > 0)
-  const preflightType = preflightHint.value?.type
-  const blocked = preflightType === 'error' || preflightType === 'warning' || compressionBlocked || unit?.limit_exceeded
-  if (unit && unit.planned_add > 0) {
-    const count = `本目标明细无新增行。物理目标预计新增 ${unit.planned_add} 条`
-    return blocked || !unit.data_complete ? `${count}（仅供参考），见上方执行单元。` : `${count}，见上方执行单元。`
+function emptyAddText(item: DryRunResult, resource: DryRunResource, inputIssue: string): string {
+  const unit = resource.unit
+  const blocked = resource.unknownAdd || resource.unknownBlockedAdd || resource.blockedAdd > 0 ||
+    resource.state === 'blocked' || resource.state === 'limited'
+  if (resource.plannedAdd > 0) {
+    const count = `本记录明细无新增行。云资源规划新增 ${resource.plannedAdd} 条`
+    return blocked ? `${count}（仅供参考），见资源摘要。` : `${count}，见资源摘要。`
   }
   if (inputIssue) return `${inputIssue}，无法确认是否需要新增。`
   if (item.conflicts?.length || unit?.conflicts.length) return '未计划新增，存在规则冲突。'
   if (item.unsupported?.length) return '暂无新增行，部分所需功能平台无法实施。'
+  if (resource.incomplete) return '资源数据不足，无法确认是否需要新增。'
   if (blocked) return '本目标明细无新增行，请查看上方的阻断或容量提示。'
-  if (!unit?.data_complete) return '执行单元数据不足，无法确认是否需要新增。'
   if (!item.desired?.length) return '本目标明细未生成所需功能，暂无新增行。'
-  if (item.coverage_ready && unit.coverage_ready) return '无需新增，现有规则已覆盖本次所需功能。'
+  if (item.coverage_ready && unit?.coverage_ready) return '无需新增，现有规则已覆盖本次所需功能。'
   return '本目标明细无新增行，仍缺少完整的覆盖证据。'
 }
 
 function emptyCleanupText(item: DryRunResult, unit: DryRunExecutionUnit | undefined, inputIssue: string): string {
   if (unit?.cleanup_candidates.length) {
-    return `本目标明细无候选行。物理目标有 ${unit.cleanup_candidates.length} 条清理候选，见上方执行单元。`
+    return `本目标明细无候选行。云资源有 ${unit.cleanup_candidates.length} 条清理候选，见资源摘要。`
   }
-  if (unit?.cleanup_protected.length) return '物理目标有受过渡保护的规则，见上方执行单元。'
+  if (unit?.cleanup_protected.length) return '云资源有受过渡保护的规则，见资源摘要。'
   if (inputIssue) return `${inputIssue}，无法确认是否有清理候选。`
-  if (!unit?.data_complete) return '执行单元数据不足，无法确认是否有清理候选。'
+  if (!unit?.data_complete) return '资源数据不足，无法确认是否有清理候选。'
   if (item.cleanup_deferred?.length) return '本次快照未发现 TAG 清理候选，清理延后原因见下方。'
   return '本次快照未发现清理候选。'
 }
 
-function targetRuleSections(item: DryRunResult) {
-  const unit = unitsByKey.value.get(item.execution_target_key)
+function targetRuleSections(item: DryRunResult, resource: DryRunResource) {
+  const unit = resource.unit
   const snapshotFailed = Boolean(item.error || unit?.error)
   const inputIssue = incompleteInputs(item, unit)
   const desired = desiredRows(item.desired)
   return [
     {
       key: 'desired',
-      title: '所需功能（完整期望集）',
+      title: '本次需要的规则',
       columns: desiredColumns,
       rows: desired,
       emptyText: snapshotFailed
@@ -246,28 +197,28 @@ function targetRuleSections(item: DryRunResult) {
     },
     {
       key: 'owned',
-      title: '已由 TAG 规则满足',
+      title: '已有本工具管理的规则覆盖',
       columns: changeColumns,
       rows: matchRows(item.satisfied_by_owned),
       emptyText: snapshotFailed ? '云快照读取失败，无法判断 TAG 规则匹配。' : emptyMatchText('TAG 规则', desired.length > 0, inputIssue),
     },
     {
       key: 'external',
-      title: '已由外部规则满足（只读，永不改动）',
+      title: '已有外部规则覆盖',
       columns: changeColumns,
       rows: matchRows(item.satisfied_by_external),
       emptyText: snapshotFailed ? '云快照读取失败，无法判断外部规则匹配。' : emptyMatchText('外部规则', desired.length > 0, inputIssue),
     },
     {
       key: 'to-add',
-      title: '待新增',
+      title: '预计新增',
       columns: changeColumns,
       rows: item.to_add || [],
-      emptyText: snapshotFailed ? '云快照读取失败，无法判断是否需要新增。' : emptyAddText(item, unit, inputIssue),
+      emptyText: snapshotFailed ? '云快照读取失败，无法判断是否需要新增。' : emptyAddText(item, resource, inputIssue),
     },
     {
       key: 'cleanup',
-      title: '清理候选（满足安全门后可清理，非确定删除）',
+      title: '可能清理的规则',
       columns: changeColumns,
       rows: item.cleanup_candidates || [],
       emptyText: snapshotFailed ? '云快照读取失败，无法判断清理候选。' : emptyCleanupText(item, unit, inputIssue),
@@ -314,153 +265,181 @@ function issueText(issue: PlanIssue): string {
         含 EdgeOne 站点的目标数据不足。请查看下方站点和防火墙读取结果。
       </NAlert>
 
-      <!-- 统计条（目标级口径） -->
-      <NGrid :cols="8" :x-gap="12" style="margin-bottom: 16px">
-        <NGi><NStatistic label="已配置目标" :value="stats.targets" /></NGi>
-        <NGi><NStatistic label="所需功能" :value="stats.desired" /></NGi>
-        <NGi><NStatistic label="已由 TAG 满足" :value="stats.owned" /></NGi>
-        <NGi><NStatistic label="已由外部满足" :value="stats.external" /></NGi>
-        <NGi><NStatistic label="待新增" :value="incompleteEdgeOnePreview && stats.toAdd === 0 ? '未知' : stats.toAdd" /></NGi>
-        <NGi><NStatistic label="清理候选" :value="stats.candidates" /></NGi>
-        <NGi><NStatistic label="无法实施" :value="stats.unsupported" /></NGi>
-        <NGi><NStatistic label="错误" :value="stats.errors" /></NGi>
-      </NGrid>
-
-      <NSpace v-if="units.length" vertical size="large" style="margin-bottom: 16px">
-        <NCard v-for="unit in units" :key="unit.target_key" :id="`dryrun-unit-${unit.target_ids[0]}`" size="small" :title="`执行单元 ${unit.provider}`">
-          <div style="font-size: 14px; color: #888; margin-bottom: 6px">
-            物理目标 {{ unit.target_key }}；关联本地目标 {{ unit.target_ids.join(', ') || '-' }}
-          </div>
-          <div style="font-size: 14px; line-height: 1.9">
-            已读规则 <b>{{ unit.rules_read }}</b>；当前规则 <b>{{ unit.data_complete ? unit.current_rule_count : '未知' }}</b>；
-            预计新增 <b>{{ !unit.data_complete && unit.sites.length && unit.planned_add === 0 ? '未知' : unit.planned_add }}</b>；过渡期峰值 <b>{{ unit.data_complete ? unit.transition_peak : '未知' }}</b>；
-            已知限额 <b>{{ limitLabel(unit) }}</b>
-          </div>
-          <CompressionPreview v-if="unit.compression?.applicable" :compression="unit.compression" :data-complete="unit.data_complete" />
-          <NAlert v-if="unit.limit_exceeded" type="warning" :show-icon="false" style="margin-top: 6px">
-            过渡期峰值 {{ unit.transition_peak }} 超过已知限额 {{ unit.limit }}，正式同步可能被平台拒绝。
-          </NAlert>
-          <div style="font-size: 14px; line-height: 1.9">
-            覆盖：{{ !unit.data_complete && unit.sites.length ? '未知' : (unit.coverage_ready ? '完整' : '未完整') }}；数据：{{ unit.data_complete ? '完整' : '不完整' }}；
-            清理候选 {{ unit.cleanup_candidates.length }}，满足安全门后可清理 {{ unit.cleanup_deletable.length }}，
-            受过渡保护 {{ unit.cleanup_protected.length }}
-          </div>
-          <div v-if="unit.error" style="color: #d03050; font-size: 14px">快照错误：{{ unit.error }}</div>
-          <div v-if="unit.sites.length" style="margin-top: 6px">
-            <div v-for="site in unit.sites" :key="site.zone_id" style="font-size: 14px; line-height: 1.8">
-              站点 <b>{{ site.zone_id }}</b>：当前 {{ versionLabel(site.current_version) }}，
-              待更新 {{ versionLabel(site.pending_version) }}，
-              {{ siteDataLabel(site) }}
-              <span v-if="site.data_source">；{{ site.data_source === 'cache' ? '正式缓存' : '本次查询' }}</span>
-              <span v-if="site.observed_at">；观测于 {{ new Date(site.observed_at).toLocaleString() }}</span>
-              <span v-if="site.error">；{{ site.error }}</span>
-              <span v-if="site.protected_cidrs.length">；保护 {{ site.protected_cidrs.join(', ') }}</span>
-            </div>
-          </div>
-          <template v-if="unit.conflicts.length">
-            <NAlert v-for="(issue, i) in unit.conflicts" :key="`uc-${i}`" type="error" :show-icon="false" style="margin-top: 6px">
-              {{ issueText(issue) }}
-            </NAlert>
-          </template>
-        </NCard>
-      </NSpace>
-
-      <NAlert v-if="results.length === 0" type="info" :show-icon="false">
+      <NAlert v-if="!stats.total" type="info" :show-icon="false">
         本次未返回目标预览，请检查目标配置及页面提示
       </NAlert>
+      <template v-else>
+        <NGrid cols="2 s:3 l:6" responsive="screen" :x-gap="16" :y-gap="12" class="dryrun-stats" data-testid="dryrun-stats">
+          <NGi>
+            <NStatistic label="云资源" :value="stats.total" />
+            <template v-for="(count, state) in stats.counts" :key="state">
+              <div v-if="count">{{ resourceStates[state] }} {{ count }}</div>
+            </template>
+          </NGi>
+          <NGi>
+            <NStatistic label="预计新增" :value="knownCount(stats.allowed + stats.blocked, stats.unknown + stats.unknownBlocked)" />
+            <div>可执行 {{ knownCount(stats.allowed, stats.unknown) }} · 受阻 {{ knownCount(stats.blocked, stats.unknownBlocked) }}</div>
+            <div v-if="stats.unknownBlocked">受阻数量未确定</div>
+            <div v-if="stats.unknown">{{ stats.unknown }} 个资源的新增数量待确认</div>
+          </NGi>
+          <NGi>
+            <NStatistic label="可能清理" :value="knownCount(stats.candidates, stats.unknownCleanup)" />
+            <div>当前可清理 {{ stats.cleanable }} 条<span v-if="stats.unknownCleanup">（已知）</span></div>
+            <div v-if="stats.unknownCleanup">{{ stats.unknownCleanup }} 个资源的候选数量待确认</div>
+          </NGi>
+          <NGi><NStatistic label="数据不足" :value="stats.counts.incomplete" /></NGi>
+          <NGi>
+            <NStatistic label="平台不支持" :value="knownCount(stats.unsupported, stats.unknownUnsupported)" />
+            <div v-if="stats.unknownUnsupported">{{ stats.unknownUnsupported }} 个资源尚未完整评估</div>
+          </NGi>
+          <NGi><NStatistic label="读取失败" :value="stats.counts.readFailed" /></NGi>
+        </NGrid>
 
-      <!-- 目标卡片：target_id 是稳定 key（同域名多规则不会再产生重复 key） -->
-      <NSpace vertical size="large">
-        <NCard
-          v-for="item in results"
-          :key="item.target_id"
-          :title="providerLabel(item.provider)"
-          size="small"
-        >
-          <template #header-extra>
-            <NTag v-if="item.domains?.length" size="small" :bordered="false">{{ item.domains.length }} 个来源域名</NTag>
-            <NTag v-else-if="item.edgeone_sites?.length" size="small" :bordered="false">{{ item.edgeone_sites.length }} 个 EdgeOne 站点</NTag>
-            <NTag v-else-if="sharedTargetKey(item)" size="small" :bordered="false">共用物理目标</NTag>
-            <NTag v-else type="default" size="small" :bordered="false">{{ skippedEdgeOne ? '未参与模拟' : '无适用规则' }}</NTag>
-            <NTag size="small" :bordered="false" style="margin-left: 8px">{{ resourceID(item.provider) }}</NTag>
-          </template>
-
-          <NAlert v-if="sharedTargetKey(item)" type="info" :show-icon="false">
-            此本地目标没有直接绑定，与其他本地目标共用物理目标 {{ sharedTargetKey(item) }}。
-            <NButton text type="primary" @click="scrollToExecutionUnit(sharedTargetKey(item))">查看共同执行单元</NButton>
-          </NAlert>
-          <NAlert v-else-if="!hasTargetPlan(item)" type="info" :show-icon="false">
-            <template v-if="skippedEdgeOne">此目标未参与本次模拟，请查看上方的 EdgeOne 绑定提示。</template>
-            <template v-else>当前没有适用于此目标的域名规则或 EdgeOne 站点；正式同步将跳过此目标，不会读取或修改其云防火墙</template>
-          </NAlert>
-
-          <template v-else>
-            <NAlert v-if="item.error" type="error" :show-icon="false" style="margin-bottom: 12px">
-              {{ item.error }}
-            </NAlert>
-
-            <div v-if="item.domains?.length" style="font-size: 14px; color: #888; margin-bottom: 8px">
-              来源域名：{{ item.domains.join(', ') }}
+        <NSpace vertical size="medium">
+          <NCard v-for="resource in view.resources" :key="resource.key" size="small" data-testid="dryrun-resource" :data-state="resource.state">
+            <template #header>
+              <div class="dryrun-resource-header">
+                <strong>{{ resource.title }}</strong>
+                <NTag :type="resource.problem ? 'warning' : 'default'" size="small" :bordered="false">{{ resourceStates[resource.state] }}</NTag>
+              </div>
+            </template>
+            <div v-if="resource.ids.length">目标记录 {{ resource.ids.map(id => `#${id}`).join('、') }}</div>
+            <p v-if="resource.state === 'skipped'" class="dryrun-resource-result">
+              {{ skippedEdgeOne ? '此资源未参与本次模拟，请查看上方的 EdgeOne 绑定提示。' : '无适用规则，本次不会处理此资源。' }}
+            </p>
+            <template v-else>
+              <p v-if="resource.state === 'unchanged'" class="dryrun-resource-result">现有规则已满足，没有预计变更。</p>
+              <ul v-if="resource.reasons.length" class="dryrun-reasons">
+                <li v-for="reason in resource.reasons" :key="reason">{{ reason }}</li>
+              </ul>
+              <p v-if="resource.sites.length" class="dryrun-resource-result">
+                EdgeOne 站点：{{ resource.sites.join('、') }}
+              </p>
+              <p v-if="resource.allowedAdd || resource.blockedAdd || resource.unknownAdd || resource.unknownBlockedAdd" class="dryrun-resource-result">
+                <span v-if="resource.allowedAdd">预计可新增 {{ resource.allowedAdd }} 条。 </span>
+                <span v-if="resource.blockedAdd">预计新增 {{ resource.blockedAdd }} 条受阻。 </span>
+                <span v-if="resource.unknownBlockedAdd">受阻数量未确定。 </span>
+                <span v-if="resource.unknownAdd && resource.plannedAdd > resource.allowedAdd + resource.blockedAdd">规划新增 {{ resource.plannedAdd }} 条，仅供参考。</span>
+                <span v-else-if="resource.unknownAdd && !resource.plannedAdd">新增数量未知。</span>
+              </p>
+              <p v-if="resource.candidates || resource.cleanupUncertain || resource.protectedCount" class="dryrun-resource-result">
+                <template v-if="resource.candidates">
+                  {{ resource.candidates }} 条清理候选<span v-if="resource.cleanupReference">（仅供参考）</span>，当前可清理 {{ resource.cleanable }} 条。
+                </template>
+                <span v-else-if="resource.cleanupUncertain">清理候选数量未知。</span>
+                <span v-if="resource.protectedCount"> {{ resource.protectedCount }} 条受过渡保护。</span>
+              </p>
+            </template>
+            <NButton text type="primary" data-testid="dryrun-resource-toggle" :aria-expanded="resourceOpen(resource)"
+              :aria-controls="`dryrun-resource-details-${resource.ids[0]}`" @click="toggleResource(resource)">
+              {{ resourceOpen(resource) ? '收起资源详情' : '展开资源详情' }}
+            </NButton>
+            <div v-if="resourceOpen(resource)" :id="`dryrun-resource-details-${resource.ids[0]}`" class="dryrun-resource-details" data-testid="dryrun-resource-details">
+              <template v-if="resource.unit && !resource.readError && resource.state !== 'skipped'">
+                <div>当前规则 {{ resource.unit.current_rule_count }} 条，预计占用 {{ resource.incomplete ? '未知' : resource.unit.transition_peak }}，规则上限 {{ resource.limit ?? '未知' }}。</div>
+                <div>现有规则覆盖：{{ resource.incomplete ? '未知' : (resource.unit.coverage_ready ? '完整' : '未完整') }}。</div>
+                <p v-if="resource.state === 'cleanupDeferred' && !resource.protectedCount">
+                  {{ resource.unit.coverage_ready ? '当前快照尚未提供可清理的证据。' : '仍需确认现有规则已覆盖本次需要。' }}
+                </p>
+                <div v-for="site in resource.unit.sites" :key="site.zone_id">
+                  站点 <b>{{ site.zone_id }}</b>：当前 {{ site.current_version || '未知' }}，
+                  {{ site.pending_version ? `待更新 ${site.pending_version}` : site.data_complete ? '无待更新版本' : '待更新版本未知' }}，
+                  {{ siteDataLabel(site) }}
+                  <span v-if="site.data_source">；{{ site.data_source === 'cache' ? '正式缓存' : '本次查询' }}</span>
+                  <span v-if="site.observed_at">；观测于 {{ new Date(site.observed_at).toLocaleString() }}</span>
+                  <span v-if="site.error">；{{ site.error }}</span>
+                  <span v-if="site.protected_cidrs.length">；保护 {{ site.protected_cidrs.join(', ') }}</span>
+                </div>
+                <NAlert v-for="(issue, index) in resource.unit.conflicts" :key="index" type="error" :show-icon="false">{{ issueText(issue) }}</NAlert>
+                <CompressionPreview v-if="resource.unit.compression?.applicable" :compression="resource.unit.compression" :data-complete="resource.unit.data_complete" />
+                <div v-if="resource.unit.cleanup_candidates.length && (resource.records.length > 1 || resource.unit.compression?.applicable)" class="dryrun-rule-section">
+                  <div class="dryrun-rule-title dryrun-rule-title--cleanup">此资源的清理候选</div>
+                  <NDataTable :columns="changeColumns" :data="resource.unit.cleanup_candidates" size="small" :max-height="200" :scroll-x="560" />
+                </div>
+              </template>
+              <div v-for="item in resource.records" :key="item.target_id" class="dryrun-target-record">
+                <strong>目标记录 #{{ item.target_id }}</strong>
+                <div v-if="!hasTargetPlan(item)">{{ resource.state === 'skipped' ? '无适用规则' : '无直接绑定，使用同一云资源' }}</div>
+                <div v-if="item.domains?.length">来源域名：{{ item.domains.join('、') }}</div>
+                <div v-if="item.edgeone_sites?.length">绑定站点：{{ item.edgeone_sites.join('、') }}</div>
+                <div v-if="item.error">{{ item.error }}</div>
+                <template v-if="hasTargetPlan(item)">
+                  <div v-for="(issues, heading) in { '清理暂缓原因': item.cleanup_deferred, '平台不支持': item.unsupported, '规则冲突': item.conflicts, 'DNS 解析失败': item.dns_errors }" :key="heading">
+                    <template v-if="issues?.length">
+                      {{ heading }}
+                      <ul class="dryrun-reasons"><li v-for="(issue, index) in issues" :key="index">{{ issueText(issue) }}</li></ul>
+                    </template>
+                  </div>
+                </template>
+                <NButton v-if="resource.state !== 'skipped'" text type="primary" :data-testid="`dryrun-record-${item.target_id}`"
+                  :aria-expanded="openRecords.has(item.target_id)" :aria-controls="`dryrun-record-details-${item.target_id}`" @click="toggleRecord(item.target_id)">
+                  {{ openRecords.has(item.target_id) ? '收起规则明细' : '查看规则明细' }}
+                </NButton>
+                <div v-if="openRecords.has(item.target_id)" :id="`dryrun-record-details-${item.target_id}`" class="dryrun-record-details">
+                  <p v-if="resource.records.length > 1">以下是这条目标记录的规划，增删汇总以资源摘要为准。</p>
+                  <p v-if="hasTargetPlan(item)">
+                    本记录所需规则覆盖：{{ item.error || resource.readError || incompleteInputs(item, resource.unit) ? '未知' : (item.coverage_ready ? '完整' : '未确认') }}。
+                  </p>
+                  <div v-for="section in targetRuleSections(item, resource)" :key="section.key" class="dryrun-rule-section">
+                    <div class="dryrun-rule-title" :class="`dryrun-rule-title--${section.key}`">{{ section.title }}</div>
+                    <NDataTable v-if="section.rows.length" :columns="section.columns" :data="section.rows" :bordered="true"
+                      size="small" :max-height="200" :scroll-x="section.columns.length === 6 ? 660 : 560" />
+                    <p v-else class="dryrun-rule-empty" :data-testid="`dryrun-empty-${section.key}`">{{ section.emptyText }}</p>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div v-if="item.edgeone_sites?.length" style="font-size: 14px; color: #888; margin-bottom: 8px">
-              EdgeOne 站点：{{ item.edgeone_sites.join(', ') }}
-            </div>
-
-            <div v-for="section in targetRuleSections(item)" :key="section.key" class="dryrun-rule-section">
-              <div class="dryrun-rule-title" :class="`dryrun-rule-title--${section.key}`">{{ section.title }}</div>
-              <NDataTable
-                v-if="section.rows.length"
-                :columns="section.columns"
-                :data="section.rows"
-                :bordered="true"
-                size="small"
-                :max-height="200"
-              />
-              <p v-else class="dryrun-rule-empty" :data-testid="`dryrun-empty-${section.key}`">{{ section.emptyText }}</p>
-            </div>
-
-            <template v-if="item.cleanup_deferred?.length">
-              <div style="font-size: 14px; color: #f0a020; margin: 12px 0 4px">清理延后原因</div>
-              <NAlert v-for="(issue, i) in item.cleanup_deferred" :key="`cd-${i}`" type="warning" :show-icon="false" style="margin-bottom: 4px">
-                {{ issueText(issue) }}
-              </NAlert>
-            </template>
-
-            <template v-if="item.unsupported?.length">
-              <div style="font-size: 14px; color: #f0a020; margin: 12px 0 4px">平台无法实施（目标记为部分实施）</div>
-              <NAlert v-for="(issue, i) in item.unsupported" :key="`un-${i}`" type="warning" :show-icon="false" style="margin-bottom: 4px">
-                {{ issueText(issue) }}
-              </NAlert>
-            </template>
-
-            <template v-if="item.conflicts?.length">
-              <div style="font-size: 14px; color: #d03050; margin: 12px 0 4px">冲突（冻结清理，需人工确认）</div>
-              <NAlert v-for="(issue, i) in item.conflicts" :key="`cf-${i}`" type="error" :show-icon="false" style="margin-bottom: 4px">
-                {{ issueText(issue) }}
-              </NAlert>
-            </template>
-
-            <template v-if="item.dns_errors?.length">
-              <div style="font-size: 14px; color: #d03050; margin: 12px 0 4px">DNS 解析失败（目标记为失败，保留现有规则）</div>
-              <NAlert v-for="(issue, i) in item.dns_errors" :key="`dns-${i}`" type="error" :show-icon="false" style="margin-bottom: 4px">
-                {{ issueText(issue) }}
-              </NAlert>
-            </template>
-          </template>
-        </NCard>
-      </NSpace>
+          </NCard>
+        </NSpace>
+      </template>
+      <p class="dryrun-resource-result">模拟不会写入云端，实际执行结果请查看同步日志或仪表盘。</p>
     </template>
   </div>
 </template>
 
 <style scoped>
+.dryrun-stats {
+  margin-bottom: 18px;
+  font-size: 13px;
+}
+
+.dryrun-resource-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.dryrun-resource-result {
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+
+.dryrun-resource-details,
+.dryrun-record-details {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+
+.dryrun-target-record {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--n-border-color);
+}
+
+.dryrun-reasons {
+  margin: 4px 0;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
+}
+
 .dryrun-rule-section + .dryrun-rule-section {
   margin-top: 12px;
 }
 
 .dryrun-rule-title {
   margin-bottom: 4px;
-  color: #666;
   font-size: 14px;
 }
 

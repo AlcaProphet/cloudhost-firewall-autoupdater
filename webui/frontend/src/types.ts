@@ -177,6 +177,7 @@ export interface PlannedRule {
   description: string
   rule_ids: number[]
   domains: string[]
+  site_ids?: string[]
   implementable: boolean
 }
 
@@ -267,6 +268,8 @@ export interface DryRunExecutionUnit {
   rules_read: number
   current_rule_count: number
   planned_add: number
+  main_add_limited?: boolean | null
+  unsupported_count?: number | null
   transition_peak: number
   limit: number | null
   limit_source: string

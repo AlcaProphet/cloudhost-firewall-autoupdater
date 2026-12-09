@@ -245,7 +245,7 @@ test('B9S6 DryRun 物理执行单元接线保留压缩原 DTO', () => {
   const c = compression(), e = mount('components/DryRunResults.vue')
   const result = e.inspect({ status: 'completed', results: [], warnings: [], error: '', executionUnits: [{ target_key: 'lh', target_ids: [1, 2], provider: 'lh', sites: [], protected_cidrs: [], conflicts: [], cleanup_candidates: [], cleanup_deletable: [], cleanup_protected: [], compression: c, data_complete: false }] })
   assert.deepEqual(JSON.parse(JSON.stringify(result.nodes.find(n => n.type?.name === 'CompressionPreview').props.compression)), c)
-  assert.match(result.text, /过渡期峰值 未知/)
+  assert.match(result.text, /预计占用 未知/)
 })
 test('B9S6 清理空选择零请求、显式全部、物理别名合并且保留解绑目标', async () => {
   const e = cleanup(async () => preview())

@@ -48,17 +48,39 @@ async function readRuleDetails(cdp) {
     text: section.innerText,
   }))`)
 }
+async function openSimulationRules(cdp) {
+  const card = 'document.querySelector(\'[data-testid="dryrun-resource"]\')'
+  const toggle = `${card}.querySelector('[data-testid="dryrun-resource-toggle"]')`
+  await waitFor(cdp, `document.querySelectorAll('[data-testid="dryrun-resource"]').length === 1 && ${toggle}`)
+  assert(await evalJS(cdp, `${toggle}.getAttribute('aria-expanded') === 'false' && !${card}.querySelector('table')`),
+    'normal simulation rendered resource details before expansion')
+  assert(await evalJS(cdp, `${card}.innerText.includes('lhins-step16-a') && ${card}.innerText.includes('目标记录 #1')`),
+    'resource card is missing the instance and target record identities')
+  await evalJS(cdp, `${toggle}.click()`)
+  await waitFor(cdp, `${card}.querySelector('[data-testid="dryrun-record-1"]')`)
+  assert(await evalJS(cdp, `!${card}.querySelector('.dryrun-rule-section')`), 'rule table rendered before record expansion')
+  await evalJS(cdp, `${card}.querySelector('[data-testid="dryrun-record-1"]').click()`)
+  await waitFor(cdp, `document.querySelectorAll('.dryrun-rule-section').length === 5`)
+}
 async function run(cdp) {
   await cdp.send('Network.enable')
   await navigate(cdp, app + '/#/dry-run')
   await clickText(cdp, 'button', '执行模拟测试')
-  await waitFor(cdp, "document.querySelectorAll('.dryrun-rule-section').length === 5")
+  await openSimulationRules(cdp)
   const exactRules = await readRuleDetails(cdp)
   assert(exactRules.filter(section => section.headers.includes('CIDR') &&
     section.rows.some(row => row.includes('203.0.113.0/32'))).length === 2, 'expected both desired and new-rule tables with CIDR rows: ' + JSON.stringify(exactRules))
   assert(exactRules.filter(section => section.empty && !section.headers.length && !section.rows.length).length === 3,
     'expected three single-line states without empty tables: ' + JSON.stringify(exactRules))
   assert(exactRules.every(section => !section.text.includes('No Data')), 'unexpected Naive UI empty table')
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: false })
+  await waitFor(cdp, 'innerWidth === 390')
+  assert(await evalJS(cdp, `(() => {
+    const card = document.querySelector('[data-testid="dryrun-resource"]')
+    const stats = document.querySelector('[data-testid="dryrun-stats"]')
+    return card.getBoundingClientRect().right <= innerWidth && stats.getBoundingClientRect().right <= innerWidth
+  })()`), 'simulation cards overflowed the narrow viewport')
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
   await navigate(cdp, app + '/#/edgeone')
   await waitText(cdp,'策略压缩已关闭')
   await waitText(cdp,'保存绑定不会开启压缩')
@@ -94,6 +116,7 @@ async function run(cdp) {
   log({step:'instance-save',screenshot:await screenshot(cdp,'b9s7-instance')})
   await navigate(cdp,app+'/#/dry-run')
   await clickText(cdp,'button','执行模拟测试')
+  await openSimulationRules(cdp)
   await waitText(cdp,'实例策略压缩：已开启')
   await waitText(cdp,'共存峰值 96')
   await waitText(cdp,'本次额外放行 IPv4 2')
@@ -101,7 +124,7 @@ async function run(cdp) {
   assert(compressedRules.length === 5 && compressedRules.every(section =>
     section.empty && !section.headers.length && !section.rows.length && !section.text.includes('No Data')),
   'compressed target rendered empty tables or omitted states: ' + JSON.stringify(compressedRules))
-  assert(compressedRules[3].empty.includes('物理目标预计新增 1 条') && !compressedRules[3].empty.includes('无需新增'),
+  assert(compressedRules[3].empty.includes('云资源规划新增 1 条') && !compressedRules[3].empty.includes('无需新增'),
     'empty target rows hid the physical addition: ' + compressedRules[3].empty)
   const ranges = 'document.querySelector(\'[data-testid="compression-risk-ranges"]\')'
   await waitText(cdp,'查看全部额外范围（2 个端口 / 4 条）')

@@ -173,6 +173,8 @@ type DryRunExecutionUnit struct {
 	RulesRead         int                   `json:"rules_read"`
 	CurrentRuleCount  int                   `json:"current_rule_count"`
 	PlannedAdd        int                   `json:"planned_add"`
+	MainAddLimited    *bool                 `json:"main_add_limited"`
+	UnsupportedCount  *int                  `json:"unsupported_count"`
 	TransitionPeak    int                   `json:"transition_peak"`
 	Limit             *int                  `json:"limit"`
 	LimitSource       string                `json:"limit_source"`

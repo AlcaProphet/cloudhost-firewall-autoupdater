@@ -341,7 +341,7 @@ const unit = extra => ({
   sites: [], protected_cidrs: [], rules_read: 2, current_rule_count: 2, planned_add: 1,
   transition_peak: 3, limit: null, limit_source: 'unknown', limit_exceeded: false,
   coverage_ready: true, data_complete: true, conflicts: [], cleanup_candidates: [], cleanup_deletable: [],
-  cleanup_protected: [], error: '', ...extra,
+  cleanup_protected: [], error: '', unsupported_count: 0, main_add_limited: false, ...extra,
 })
 
 for (const tc of [
@@ -362,9 +362,9 @@ for (const tc of [
   })
 }
 
-test('B8S14 DryRun 执行单元显示容量、未知限额、保护与站点版本', () => {
+test('B8S14 DryRun 资源详情显示容量、未知限额、保护与站点版本', () => {
   const e = mount('components/DryRunResults.vue')
-  const out = e.inspect({
+  const initial = e.inspect({
     status: 'completed', results: [], warnings: [],
     preflight: preflight('clear'),
     executionUnits: [unit({
@@ -373,11 +373,13 @@ test('B8S14 DryRun 执行单元显示容量、未知限额、保护与站点版�
     })],
     error: '',
   })
-  assert.match(out.text, /已读规则 2/)
-  assert.match(out.text, /已知限额 未知/)
+  initial.nodes.find(n => n.props?.['data-testid'] === 'dryrun-resource-toggle').props.onClick()
+  const out = e.inspect()
+  assert.match(out.text, /当前规则 2 条/)
+  assert.match(out.text, /规则上限 未知/)
   assert.match(out.text, /站点 zone-a.*当前 v1.*待更新 v2/)
   assert.match(out.text, /保护 198\.51\.100\.0\/24/)
-  assert.match(out.text, /受过渡保护 1/)
+  assert.match(out.text, /1 条受过渡保护/)
 })
 
 test('B8S14 总暂停时立即同步禁用，模拟页仍可独立执行', async () => {
@@ -485,10 +487,10 @@ test('B8S14 DryRun 仅 EdgeOne 站点目标显示真实计划，不冒充无适�
   }
   const out = e.inspect({
     status: 'completed', results: [result], warnings: [],
-    preflight: preflight('single_source'), executionUnits: [], error: '',
+    preflight: preflight('single_source'), executionUnits: [unit()], error: '',
   })
   assert.match(out.text, /EdgeOne 站点：zone-a/)
-  assert.match(out.text, /待新增/)
+  assert.match(out.text, /预计可新增 1 条/)
   assert.doesNotMatch(out.text, /无适用规则/)
   assert.doesNotMatch(out.text, /正式同步将跳过此目标/)
 })
@@ -519,10 +521,12 @@ test('B8S14 DryRun 复用执行单元并按物理目标统计新增和清理', (
     ],
     executionUnits: [unit({ target_key: targetKey, target_ids: [1, 2], planned_add: 1, cleanup_candidates: [change] })],
   })
-  assert.match(out.text, /共用物理目标/)
-  assert.match(out.text, /查看共同执行单元/)
+  assert.equal(out.nodes.filter(n => n.props?.['data-testid'] === 'dryrun-resource').length, 1)
+  assert.match(out.text, /腾讯云CVM · ap-guangzhou · sg-a/)
+  assert.match(out.text, /目标记录 #1、#2/)
+  assert.doesNotMatch(out.text, /查看共同执行单元|\u0000/)
   assert.doesNotMatch(out.text, /正式同步将跳过此目标/)
-  for (const label of ['待新增', '清理候选']) {
+  for (const label of ['预计新增', '可能清理']) {
     const stat = out.nodes.find(n => n.props?.label === label)
     assert.equal(stat?.props.value, 1, label)
   }

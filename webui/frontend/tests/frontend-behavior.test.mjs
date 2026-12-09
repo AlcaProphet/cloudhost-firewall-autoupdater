@@ -35,12 +35,14 @@ test('I8R21 四种后端outcome和暂停决定提示，旧成功时间不派生�
   assert.match(e.inspect().text, /已观察残留 1 条/)
 })
 
-test('I8R21 同provider目标重排、增删后卡片key仍为target_id', () => {
+test('I11-08 同名资源按完整云身份保持卡片 key，目标记录增删或重排不改变卡片身份', () => {
   const e = mount('components/DryRunResults.vue')
+  const east = 'tc_cvm\u0000ap-shanghai\u0000sg-same', south = 'tc_cvm\u0000ap-guangzhou\u0000sg-same'
   for (const ids of [[7, 9], [9, 7], [11, 9], [9]]) {
-    const results = ids.map(target_id => ({ target_id, provider: 'tc_cvm(same)', domains: [], desired: [], to_add: [], cleanup_candidates: [], unsupported: [] }))
+    const results = ids.map(target_id => ({ target_id, execution_target_key: target_id === 9 ? east : south,
+      provider: 'tc_cvm(sg-same)', domains: [], desired: [], to_add: [], cleanup_candidates: [], unsupported: [] }))
     const cards = e.inspect({ status: 'completed', results, warnings: [], error: '' }).nodes.filter(n => n.type?.name === 'NCard')
-    assert.deepEqual(cards.map(n => n.key), ids, 'R21_TARGET_KEY')
+    assert.deepEqual(cards.map(n => n.key), ids.length > 1 ? [south, east] : [east])
   }
 })
 

@@ -1195,6 +1195,7 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 				TargetKey: group.identity, TargetIDs: append([]int(nil), group.targetIDs...),
 				Provider: group.primary.Name(), Sites: []DryRunSite{}, ProtectedCIDRs: []string{},
 				Limit: limit, LimitSource: limitSource, DataComplete: true,
+				MainAddLimited: boolPtr(false), UnsupportedCount: intPtr(0),
 				Conflicts: []provider.PlanIssue{}, CleanupCandidates: []provider.RuleChange{},
 				CleanupDeletable: []provider.RuleChange{}, CleanupProtected: []provider.RuleChange{},
 				Compression: cctx.dryRunUnknown(),
@@ -1291,9 +1292,18 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 		plan := provider.PlanTarget(baseInput)
 		plannedAdd := len(plan.ToAdd)
 		coverageReady := plan.CoverageReady
+		dataComplete := desiredInputComplete(targetRules, resolved, dnsErrors) && edgePreviewComplete(targetSites, edgeData)
+		var mainAddLimited *bool
 		if cctx != nil {
-			actions, _ := cctx.planAttempt(state, dryExec, snapshot, plan)
+			actions, truncated := cctx.planAttempt(state, dryExec, snapshot, plan)
 			plannedAdd = len(actions)
+			dataComplete = dataComplete && cctx.StateErr == ""
+			// 单独保存当前设置下的规划结论，避免与稍后的假设开启压缩试算混用。
+			if truncated || !cctx.Enabled && len(cctx.Blockers) != 0 {
+				mainAddLimited = boolPtr(true)
+			} else if dataComplete && !cctx.Plan.Incomplete && strings.TrimSpace(snapshot.Revision) != "" {
+				mainAddLimited = boolPtr(cctx.Plan.Capacity.Mode == provider.CompressionModeBlocked || len(cctx.Blockers) != 0)
+			}
 			coverageReady = coverageReady && len(plan.Conflicts) == 0
 			cctx.Readback = cctx.verify(snapshot)
 			if cctx.Enabled && len(cctx.Eligible) > 0 {
@@ -1302,10 +1312,8 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 			}
 			coverageReady = coverageReady && cctx.Coverage.RiskKnown &&
 				cctx.Coverage.ExtraIPv4 <= uint64(cctx.riskLimit()) && edgePreviewComplete(targetSites, edgeData)
-		}
-		dataComplete := desiredInputComplete(targetRules, resolved, dnsErrors) && edgePreviewComplete(targetSites, edgeData)
-		if cctx != nil && cctx.StateErr != "" {
-			dataComplete = false
+		} else if dataComplete {
+			mainAddLimited = boolPtr(false)
 		}
 		cleanupCandidates := withoutCompressionScope(plan.CleanupCandidates, cctx)
 		cleanupDeletable := plan.CleanupDeletable
@@ -1332,6 +1340,8 @@ func (s *Syncer) DryRun() (DryRunResponse, error) {
 			RulesRead:         len(snapshot.Rules),
 			CurrentRuleCount:  len(snapshot.Rules),
 			PlannedAdd:        plannedAdd,
+			MainAddLimited:    mainAddLimited,
+			UnsupportedCount:  intPtr(len(plan.Unsupported)),
 			TransitionPeak:    len(snapshot.Rules) + plannedAdd,
 			Limit:             limit,
 			LimitSource:       limitSource,

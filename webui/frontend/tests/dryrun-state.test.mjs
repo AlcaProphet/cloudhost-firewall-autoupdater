@@ -17,18 +17,15 @@ function deferred() {
   return { promise, resolve, reject }
 }
 function mount() {
-  let now = 1000, active, calls = 0, state
+  let now = 1000, active, calls = 0, state, resultsSetup
   const messages = []
-  const scrolls = []
-  const document = {
-    getElementById: id => ({ scrollIntoView: options => scrolls.push({ id, block: options.block }) }),
-  }
+  const resultsProps = vue.shallowReactive({})
   class ClockDate extends Date { constructor(...args) { super(...(args.length ? args : [now])) } }
   function evaluate(source, dependencies) {
     const module = { exports: {} }
     const js = ts.transpileModule(source, { reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
     assert.equal((js.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error).length, 0)
-    new Script(js.outputText).runInNewContext({ module, exports: module.exports, require: dependencies, Error, Date: ClockDate, AbortController, document, setTimeout, clearTimeout,
+    new Script(js.outputText).runInNewContext({ module, exports: module.exports, require: dependencies, Error, Date: ClockDate, AbortController, setTimeout, clearTimeout,
       fetch: (url, options) => {
         assert.equal(url, '/api/sync/dryrun'); assert.equal(options.method, 'POST')
         assert.equal(options.body, undefined)
@@ -48,6 +45,7 @@ function mount() {
     if (name.endsWith('.vue')) return { __esModule: true, default: { name: name.split('/').pop().replace('.vue', '') } }
     if (name === 'naive-ui') return { ...components, useMessage: () => Object.fromEntries(['info','success','error'].map(kind => [kind, text => messages.push({ kind, text })])) }
     if (name.endsWith('/useDryRun')) return { useDryRun: () => state = hook() }
+    if (name.endsWith('/dryRunView')) return evaluate(read('dryRunView.ts'), dependencies)
     if (name.endsWith('/constants')) return { cloudLabelMap: { tc_cvm: '腾讯云 CVM' } }
     if (name.endsWith('/DryRunResults.vue')) return { __esModule: true, default: { name: 'DryRunResults' } }
     throw new Error(name)
@@ -62,7 +60,7 @@ function mount() {
   const component = compile('components/DryRunResults.vue'), page = compile('views/RunTest.vue')
   const setup = page.setup({}, { expose() {} })
   function inspect() {
-    const texts = [], alerts = [], kinds = [], statistics = [], tables = [], buttons = []
+    const texts = [], alerts = [], kinds = [], statistics = [], tables = [], buttons = [], resources = []
     const emptySections = new Map()
     function visit(node) {
       if (typeof node === 'string') texts.push(node)
@@ -72,8 +70,9 @@ function mount() {
         if (kind === 'DryRunResults') {
           // 复现 Vue 在组件边界进行的 kebab-case 属性归一。
           const props = Object.fromEntries(Object.entries(node.props).map(([key, value]) => [key.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), value]))
-          const child = component.setup(props, { expose() {} })
-          visit(component.render({}, [], props, vue.proxyRefs(child), {}, {})); return
+          Object.assign(resultsProps, props)
+          resultsSetup ??= component.setup(resultsProps, { expose() {} })
+          visit(component.render({}, [], resultsProps, vue.proxyRefs(resultsSetup), {}, {})); return
         }
         if (kind) kinds.push(kind)
         if (kind === 'NAlert') alerts.push(node.props?.type)
@@ -81,6 +80,7 @@ function mount() {
         if (kind === 'NDataTable') tables.push(node.props?.data)
         if (kind === 'NButton') buttons.push(node)
         const testId = node.props?.['data-testid']
+        if (testId === 'dryrun-resource') resources.push(node.props['data-state'])
         if (testId?.startsWith('dryrun-empty-')) emptySections.set(testId.slice('dryrun-empty-'.length), node.children)
         if (node.children && typeof node.children === 'object' && !Array.isArray(node.children)) {
           for (const [key, slot] of Object.entries(node.children)) if (key !== '_' && typeof slot === 'function') visit(slot())
@@ -88,12 +88,12 @@ function mount() {
       }
     }
     visit(page.render({}, [], {}, vue.proxyRefs(setup), {}, {}))
-    return { text: texts.join(' '), alerts, kinds, statistics, tables, buttons, emptySections }
+    return { text: texts.join(' '), alerts, kinds, statistics, tables, buttons, resources, emptySections }
   }
   function start() { active = deferred(); return setup.runDryRun() }
   function respond(body, status = 200) { now += 1000; active.resolve({ ok: status >= 200 && status < 300, status, json: async () => body }) }
   function reject(error) { now += 1000; active.reject(error) }
-  return { state, messages, scrolls, inspect, start, click: () => setup.runDryRun(), respond, reject, calls: () => calls, now: () => now }
+  return { state, messages, inspect, start, click: () => setup.runDryRun(), respond, reject, calls: () => calls, now: () => now }
 }
 const empty = { results: [], warnings: [] }
 const target = extra => ({ target_id: 7, execution_target_key: 'fixture', provider: 'tc_cvm(sg-fixture)', domains: ['probe.invalid'], edgeone_sites: [], desired: [], satisfied_by_owned: [], satisfied_by_external: [], to_add: [], cleanup_candidates: [], cleanup_deferred: [], dns_errors: [], unsupported: [], conflicts: [], coverage_ready: false, error: '', ...extra })
@@ -155,9 +155,9 @@ for (const [name, warnings] of [['零目标',['暂无云资源目标，请先在
   })
 }
 test('无适用规则保留跳过卡片，不显示空规划表格', async () => {
-  const e = mount(), p = e.start(); e.respond({ results: [target({ domains: [] })], warnings: ['暂无域名规则'] }); await p
+  const e = mount(), p = e.start(); e.respond({ results: [target({ domains: [] })], execution_units: [executionUnit({ sites: [] })], warnings: ['暂无域名规则'] }); await p
   const out = e.inspect()
-  assert.match(out.text, /无适用规则/); assert.match(out.text, /正式同步将跳过此目标/)
+  assert.match(out.text, /无适用规则/); assert.match(out.text, /本次不会处理此资源/)
   assert.equal(out.kinds.filter(k => k === 'NCard').length, 1); assert.equal(out.tables.length, 0)
   assert.equal(out.emptySections.size, 0)
   assert.doesNotMatch(out.text, /本次未返回目标预览/)
@@ -167,17 +167,24 @@ test('HTTP 200 的目标错误/DNS/限制/冲突独立展示；通知不冒充�
   e.respond({ results: [target({ error: '云快照读取失败', dns_errors: [{ message: 'DNS 解析失败详情' }], unsupported: [{ message: '平台无法实施详情' }], conflicts: [{ message: '规则冲突详情' }], cleanup_deferred: [{ message: '清理延后详情' }] })], warnings: ['响应提示'] }); await p
   const out = e.inspect(); assert.equal(e.state.status.value, 'completed')
   for (const text of ['云快照读取失败','DNS 解析失败详情','平台无法实施详情','规则冲突详情','清理延后详情','响应提示']) assert(out.text.includes(text))
-  assert(out.alerts.includes('error')); assert.equal(e.messages.at(-1).kind, 'info')
+  assert.deepEqual(out.resources, ['readFailed']); assert.equal(e.messages.at(-1).kind, 'info')
   assert.equal(e.messages.some(m => m.kind === 'success'), false)
 })
-test('正常目标保留待新增明细/统计；真实零变更仍显示目标卡片', async () => {
+test('正常资源默认折叠，规则按需加载，重跑恢复默认状态', async () => {
   const e = mount(), p = e.start()
-  e.respond({ results: [target({ to_add: [{ protocol: 'TCP', port: '443', cidr: '192.0.2.1/32' }] })], warnings: [] }); await p
-  assert.equal(e.inspect().statistics.find(s => s.label === '待新增').value, 1)
-  assert.equal(e.inspect().tables.some(rows => rows.some(row => row.cidr === '192.0.2.1/32')), true)
-  const retry = e.start(); e.respond({ results: [target({ coverage_ready: true })], warnings: [] }); await retry
-  assert.equal(e.inspect().statistics.find(s => s.label === '待新增').value, 0)
-  assert.equal(e.inspect().kinds.includes('NCard'), true); assert.equal(e.inspect().alerts.includes('success'), false)
+  e.respond({ results: [target({ to_add: [ruleChange] })], execution_units: [executionUnit({ planned_add: 1 })], warnings: [] }); await p
+  assert.equal(e.inspect().statistics.find(s => s.label === '预计新增').value, 1)
+  assert.equal(e.inspect().tables.length, 0)
+  assert.equal(disclosure(e, 'dryrun-resource-toggle').props['aria-expanded'], false)
+  openRules(e)
+  assert.equal(e.inspect().tables.some(rows => rows.some(row => row.cidr === ruleChange.cidr)), true)
+  const retry = e.start()
+  e.inspect()
+  e.respond({ results: [target({ desired: [desiredRule], coverage_ready: true })], execution_units: [executionUnit({ sites: [] })], warnings: [] }); await retry
+  assert.equal(e.inspect().statistics.find(s => s.label === '预计新增').value, 0)
+  assert.deepEqual(e.inspect().resources, ['unchanged'])
+  assert.equal(e.inspect().tables.length, 0)
+  assert.equal(disclosure(e, 'dryrun-resource-toggle').props['aria-expanded'], false)
 })
 
 const assumedWarning = 'EdgeOne 当前关闭，本次按启用模拟'
@@ -194,7 +201,7 @@ const executionUnit = extra => ({
   target_key: 'fixture', target_ids: [7], provider: 'tc_cvm(sg-fixture)', sites: [site()],
   rules_read: 4, current_rule_count: 4, planned_add: 0, transition_peak: 4,
   limit: 100, limit_source: 'cvm_ingress_100', coverage_ready: true, data_complete: true,
-  cleanup_candidates: [], cleanup_deletable: [], cleanup_protected: [], conflicts: [], error: '', ...extra,
+  cleanup_candidates: [], cleanup_deletable: [], cleanup_protected: [], conflicts: [], unsupported_count: 0, main_add_limited: false, error: '', ...extra,
 })
 
 const ruleKey = { family: 'ipv4', cidr: '192.0.2.1/32', protocol: 'TCP', port: '443', action: 'ACCEPT' }
@@ -203,12 +210,29 @@ const ownedMatch = { key: ruleKey, description: '[auto-ddns]' }
 const externalMatch = { key: ruleKey, description: '手工规则' }
 const ruleChange = { protocol: 'TCP', port: '443', action: 'ACCEPT', cidr: ruleKey.cidr, desc: '[auto-ddns]' }
 
+function disclosure(e, testID, index = 0) {
+  return e.inspect().buttons.filter(button => button.props?.['data-testid'] === testID)[index]
+}
+
+function openRules(e, id = 7, resourceIndex = 0) {
+  const resource = disclosure(e, 'dryrun-resource-toggle', resourceIndex)
+  if (!resource.props['aria-expanded']) resource.props.onClick()
+  disclosure(e, `dryrun-record-${id}`).props.onClick()
+}
+
 async function showRuleDetails(results, executionUnits = [executionUnit({ sites: [] })], extra = {}) {
   const e = mount()
   const pending = e.start()
   e.respond({ results, warnings: [], execution_units: executionUnits, ...extra })
   await pending
-  return { ...e.inspect(), scrolls: e.scrolls }
+  const index = e.inspect().resources.findIndex((_, index) => {
+    const toggle = disclosure(e, 'dryrun-resource-toggle', index)
+    if (!toggle.props['aria-expanded']) toggle.props.onClick()
+    return Boolean(disclosure(e, 'dryrun-record-7'))
+  })
+  assert.notEqual(index, -1)
+  disclosure(e, 'dryrun-record-7').props.onClick()
+  return e.inspect()
 }
 
 test('I11-07 全空且云快照失败，五个区块保留标题和对应原因', async () => {
@@ -218,7 +242,7 @@ test('I11-07 全空且云快照失败，五个区块保留标题和对应原因'
   assert.equal(out.tables.length, 0)
   assert.deepEqual([...out.emptySections.keys()], ['desired', 'owned', 'external', 'to-add', 'cleanup'])
   for (const text of out.emptySections.values()) assert.match(text, /云快照读取失败/)
-  for (const title of ['所需功能', '已由 TAG 规则满足', '已由外部规则满足', '待新增', '清理候选']) {
+  for (const title of ['本次需要的规则', '已有本工具管理的规则覆盖', '已有外部规则覆盖', '预计新增', '可能清理的规则']) {
     assert.ok(out.text.includes(title))
   }
   assert.match(out.text, /云端拒绝读取/)
@@ -233,7 +257,7 @@ test('I11-07 只渲染有数据的规则表，完整覆盖时显示无需新增'
   assert.match(partial.emptySections.get('external'), /未发现外部规则精确匹配本次所需功能/)
   assert.match(partial.emptySections.get('to-add'), /无需新增.*已覆盖/)
   assert.match(partial.emptySections.get('cleanup'), /本次快照未发现清理候选/)
-  assert.doesNotMatch(partial.text, /无变更/)
+  assert.deepEqual(partial.resources, ['unchanged'])
 
   const full = await showRuleDetails([{
     ...covered,
@@ -263,7 +287,7 @@ test('I11-07 DNS 和 EdgeOne 缺证时保留具体原因与已知行', async () 
   ])
   assert.equal(partialDNS.tables.length, 1)
   assert.match(partialDNS.emptySections.get('external'), /未发现外部规则精确匹配.*DNS 数据不完整/)
-  assert.match(partialDNS.emptySections.get('to-add'), /预计新增 1 条（仅供参考）/)
+  assert.match(partialDNS.emptySections.get('to-add'), /规划新增 1 条（仅供参考）/)
 
   const unavailableSite = site({ data_complete: false, reasons: ['snapshot_unavailable'], error: 'TEO 查询失败' })
   const edgeone = await showRuleDetails([
@@ -274,21 +298,20 @@ test('I11-07 DNS 和 EdgeOne 缺证时保留具体原因与已知行', async () 
   assert.match(edgeone.text, /TEO 查询失败/)
 })
 
-test('I11-07 清理候选和新增指向物理执行单元，共享目标可跳转', async () => {
+test('I11-08 共享资源内逐记录保留规则明细，并显示资源级增删数量', async () => {
   const out = await showRuleDetails([
     target({ edgeone_sites: ['zone-a'] }),
     target({ target_id: 8, domains: [] }),
   ], [executionUnit({ target_ids: [7, 8], planned_add: 1, cleanup_candidates: [ruleChange], cleanup_protected: [ruleChange] })])
-  assert.equal(out.tables.length, 0)
+  assert.deepEqual(out.resources, ['changing'])
+  assert.equal(out.tables.length, 1, '只渲染共享资源的清理候选表')
   assert.equal(out.emptySections.size, 5)
-  assert.match(out.emptySections.get('to-add'), /物理目标预计新增 1 条.*执行单元/)
-  assert.match(out.emptySections.get('cleanup'), /物理目标有 1 条清理候选.*执行单元/)
-  assert.match(out.text, /受过渡保护\s+1/)
-  assert.match(out.text, /共用物理目标/)
-  const shared = out.buttons.find(button => button.children?.default?.().some(node => node.children === '查看共同执行单元'))
-  assert.ok(shared)
-  shared.props.onClick()
-  assert.deepEqual(out.scrolls, [{ id: 'dryrun-unit-7', block: 'start' }])
+  assert.match(out.emptySections.get('to-add'), /云资源规划新增 1 条.*资源摘要/)
+  assert.match(out.emptySections.get('cleanup'), /云资源有 1 条清理候选.*资源摘要/)
+  assert.match(out.text, /1 条受过渡保护/)
+  assert.match(out.text, /无直接绑定，使用同一云资源/)
+  assert.match(out.text, /目标记录 #7.*目标记录 #8/)
+  assert.ok(out.buttons.some(button => button.props?.['data-testid'] === 'dryrun-record-8'))
 })
 
 test('I11-07 缺少执行单元、规则冲突或真实规划受阻时不宣布无需新增', async () => {
@@ -298,12 +321,12 @@ test('I11-07 缺少执行单元、规则冲突或真实规划受阻时不宣布�
   const conflict = { code: 'conflict', message: '存在规则冲突' }
   const unsupported = { code: 'unsupported', message: '平台无法实施' }
   const scenarios = [
-    { units: useUnit({ target_key: 'unrelated' }), hint: /执行单元数据不足/ },
+    { units: [], hint: /资源数据不足/ },
     { units: useUnit({ coverage_ready: false }), hint: /缺少完整的覆盖证据/ },
     { units: useUnit({ conflicts: [conflict] }), hint: /存在规则冲突/ },
-    { units: useUnit(), result: { unsupported: [unsupported] }, hint: /平台无法实施/ },
-    { units: useUnit({ compression: blocked }), hint: /阻断或容量提示/ },
-    { units: useUnit({ limit_exceeded: true }), hint: /阻断或容量提示/ },
+    { units: useUnit({ unsupported_count: 1 }), result: { unsupported: [unsupported] }, hint: /平台无法实施/ },
+    { units: useUnit({ compression: blocked, main_add_limited: true }), hint: /阻断或容量提示/ },
+    { units: useUnit({ limit_exceeded: true, planned_add: 1 }), hint: /仅供参考/ },
     {
       units: useUnit(),
       response: { preflight: { state: 'overlap', protected_cidrs: [] } },
@@ -338,11 +361,12 @@ test('假设启用显示只读口径、缓存观测时间和真实零新增；�
     simulation: assumedSimulation, execution_units: [executionUnit()],
   })
   await p
+  disclosure(e, 'dryrun-resource-toggle').props.onClick()
   const out = e.inspect()
   for (const text of [assumedWarning, 'DNS 沿用当前设置', '不会修改实际开关', 'zone-a', '正式缓存', '观测于', '数据完整']) {
     assert(out.text.includes(text), out.text)
   }
-  assert.equal(out.statistics.find(s => s.label === '待新增').value, 0)
+  assert.equal(out.statistics.find(s => s.label === '预计新增').value, 0)
   assert.doesNotMatch(out.text, /数据不足|无适用规则/)
   const retry = e.start()
   assert.equal(e.state.simulation.value, null)
@@ -364,11 +388,12 @@ test('假设启用的双源重叠标记预检阻断，同时保留规划新增�
     },
   })
   await p
+  openRules(e)
   const out = e.inspect()
   assert.match(out.text, /本次预检阻断 DNS 与 EdgeOne.*203\.0\.113\.10.*以下规划明细仅供参考/)
-  assert.equal(out.statistics.find(s => s.label === '待新增').value, 2)
-  assert.equal(out.statistics.find(s => s.label === '清理候选').value, 1)
-  assert.match(out.text, /满足安全门后可清理\s+1/)
+  assert.equal(out.statistics.find(s => s.label === '预计新增').value, 2)
+  assert.equal(out.statistics.find(s => s.label === '可能清理').value, 1)
+  assert.match(out.text, /当前可清理 0 条/)
   assert(out.tables.some(rows => rows.some(row => row.cidr === rule.cidr)))
 })
 
@@ -389,13 +414,13 @@ test('假设启用但站点查询失败显示数据不足和原因，零新增�
   assert.match(out.text, /目标数据不足/)
   assert.match(out.text, /无法读取回源网段.*本次查询.*TEO 查询失败/)
   assert.doesNotMatch(out.text, /观测于|无适用规则/)
-  assert.equal(out.statistics.find(s => s.label === '待新增').value, '未知')
+  assert.equal(out.statistics.find(s => s.label === '预计新增').value, '未知')
 })
 
 test('有站点但无有效绑定，与无站点的目标空态区分', async () => {
   const e = mount(), p = e.start()
   e.respond({
-    results: [target({ domains: [] })],
+    results: [target({ domains: [] })], execution_units: [executionUnit({ sites: [] })],
     warnings: ['已配置 1 个 EdgeOne 站点，但没有有效绑定，本次未模拟 EdgeOne'],
     simulation: {
       ...assumedSimulation, mode: 'skipped_no_valid_binding', assumed_edgeone_enabled: false,
@@ -405,9 +430,117 @@ test('有站点但无有效绑定，与无站点的目标空态区分', async ()
   await p
   const out = e.inspect()
   assert.match(out.text, /没有有效绑定.*本次未模拟 EdgeOne/)
-  assert.match(out.text, /此目标未参与本次模拟/)
+  assert.match(out.text, /此资源未参与本次模拟/)
   assert.doesNotMatch(out.text, /无适用规则|正式同步将跳过/)
   assert.equal(out.tables.length, 0)
+})
+
+test('I11-08 清理暂缓独立计数，平台限制按资源统计，未返回字段显示未知', async () => {
+  const unsupported = [{ code: 'unsupported_ipv6', message: '该平台不支持 IPv6' }]
+  const e = mount(), pending = e.start()
+  e.respond({
+    warnings: [],
+    results: [target({ unsupported }), target({ target_id: 8, unsupported })],
+    execution_units: [executionUnit({ sites: [], target_ids: [7, 8], unsupported_count: 1,
+      cleanup_candidates: [ruleChange], cleanup_protected: [ruleChange] })],
+  })
+  await pending
+  const out = e.inspect()
+  assert.deepEqual(out.resources, ['cleanupDeferred'])
+  assert.equal(out.statistics.find(stat => stat.label === '云资源').value, 1)
+  assert.equal(out.statistics.find(stat => stat.label === '平台不支持').value, 1)
+  assert.equal(disclosure(e, 'dryrun-resource-toggle').props['aria-expanded'], true)
+  assert.match(out.text, /1 条清理候选.*当前可清理 0 条.*1 条受过渡保护/)
+  assert.doesNotMatch(out.text, /无变更/)
+
+  const retry = e.start()
+  e.respond({ warnings: [], results: [target({ unsupported })], execution_units: [executionUnit({ unsupported_count: undefined })] })
+  await retry
+  assert.equal(e.inspect().statistics.find(stat => stat.label === '平台不支持').value, '未知')
+})
+
+test('I11-08 读取失败按资源计次，未经预检的规则保留参考数量且空资源保持未参与', async () => {
+  const e = mount(), pending = e.start()
+  e.respond({
+    warnings: [],
+    results: [
+      target(), target({ target_id: 8 }), target({ target_id: 9, execution_target_key: 'unused', domains: [] }),
+      target({ target_id: 10, execution_target_key: 'capacity' }),
+    ],
+    execution_units: [
+      executionUnit({ target_ids: [7, 8], error: '云快照读取失败', data_complete: false, unsupported_count: null }),
+      executionUnit({ target_key: 'unused', target_ids: [9], sites: [] }),
+      executionUnit({ target_key: 'capacity', target_ids: [10], planned_add: 1, transition_peak: 101, limit_exceeded: true }),
+    ],
+    preflight: { state: 'overlap', protected_cidrs: [], dns_complete: true, edgeone_complete: true },
+  })
+  await pending
+  const out = e.inspect()
+  assert.deepEqual(out.resources, ['readFailed', 'blocked', 'skipped'])
+  assert.equal(out.statistics.find(stat => stat.label === '读取失败').value, 1)
+  assert.equal(out.statistics.find(stat => stat.label === '云资源').value, 3)
+  assert.match(out.text, /预计新增 1 条受阻.*无适用规则/)
+  assert.match(out.text, /预计占用 101 条，超过上限 100 条/)
+  assert.doesNotMatch(out.text, /cvm_ingress_100|预计可新增 1 条/)
+})
+
+test('I11-08 双源资源中的不准入条数未知，完整单源资源仍可计入新增', async () => {
+  const e = mount(), pending = e.start()
+  e.respond({
+    warnings: [],
+    results: [target({ edgeone_sites: ['zone-a'] }),
+      target({ target_id: 9, execution_target_key: 'edge-only', domains: [], edgeone_sites: ['zone-a'] })],
+    execution_units: [executionUnit({ planned_add: 2 }),
+      executionUnit({ target_key: 'edge-only', target_ids: [9], planned_add: 1 })],
+    preflight: { state: 'data_unavailable', protected_cidrs: [], dns_complete: false, edgeone_complete: true },
+  })
+  await pending
+  const out = e.inspect()
+  assert.deepEqual(out.resources, ['limited', 'changing'])
+  assert.equal(out.statistics.find(stat => stat.label === '预计新增').value, '1（已知）')
+  assert.match(out.text, /规划新增 2 条，仅供参考/)
+  assert.match(out.text, /预计可新增 1 条/)
+  assert.doesNotMatch(out.text, /预计可新增 2 条|预计新增 2 条受阻/)
+})
+
+test('I11-08 主计划受限与压缩试算各自显示，保留已知新增并提示受阻数量未知', async () => {
+  for (const [mainLimited, trialMode, expectedState] of [[true, 'normal', 'limited'], [false, 'blocked', 'changing']]) {
+    const e = mount(), pending = e.start()
+    const trial = { applicable: true, assumed: true, mode: trialMode, hard_cap: 100, blockers: [] }
+    e.respond({ results: [target({ domains: [], edgeone_sites: ['zone-a'] })], warnings: [], execution_units: [
+      executionUnit({ planned_add: 1, transition_peak: 100, main_add_limited: mainLimited, compression: trial }),
+    ] })
+    await pending
+    const out = e.inspect()
+    assert.deepEqual(out.resources, [expectedState])
+    assert.match(out.text, /预计可新增 1 条/)
+    assert.equal(/当前设置下的新增计划受限/.test(out.text), mainLimited)
+    assert.equal(/受阻数量未确定/.test(out.text), mainLimited)
+    assert.equal(out.statistics.find(stat => stat.label === '预计新增').value, mainLimited ? '1（已知）' : 1)
+  }
+})
+
+test('I11-08 有压缩规划的资源在预检中被阻断时，过滤后的零行不代表受阻零条', async () => {
+  const e = mount(), pending = e.start()
+  e.respond({
+    warnings: [],
+    results: [target({ edgeone_sites: ['zone-a'] })],
+    execution_units: [executionUnit({ coverage_ready: false, planned_add: 0, main_add_limited: false,
+      compression: { applicable: true, assumed: false, mode: 'normal', hard_cap: 100, blockers: [] } })],
+    preflight: { state: 'overlap', protected_cidrs: [], dns_complete: true, edgeone_complete: true },
+  })
+  await pending
+  const out = e.inspect()
+  assert.deepEqual(out.resources, ['blocked'])
+  assert.match(out.text, /受阻数量未确定/)
+  assert.equal(out.statistics.find(stat => stat.label === '预计新增').value, '未知')
+})
+
+test('I11-08 仅 EdgeOne 生成的规则明细可按站点识别来源', async () => {
+  const out = await showRuleDetails([target({
+    domains: [], edgeone_sites: ['zone-a'], desired: [{ ...desiredRule, domains: [], site_ids: ['zone-a'] }],
+  })])
+  assert.equal(out.tables[0][0].sources, 'EdgeOne zone-a')
 })
 
 for (const reason of [null, new Error('')]) {
