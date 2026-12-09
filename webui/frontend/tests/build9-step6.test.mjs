@@ -96,26 +96,140 @@ test('B9S6 已有绑定和编辑表单均接入提示；深链打开指定实例
   assert.equal(e.inspect().nodes.some(n => n.type?.name === 'LighthouseCompressionEditor'), false)
   assert.equal(puts(e).length, 0)
 })
-const compression = (overrides = {}) => ({ applicable: true, enabled: true, assumed: false, pending_review: false, pending_known: true, mode: 'lossless', s0_rows: 8, other_new_rows: 2, add_rows: 86, normal_cap: 96, reserved: 4, hard_cap: 100, normal_budget: 86, peak: 96, borrowed: 0, expected_cleanup: 0, expected_after: 96, risk_limit: 10, current_extra_ipv4: 0, extra_ipv4: 8, max_extra_run: 4, per_port: [{ Protocol: 'TCP', Port: '443', ExtraIPv4: 8, MaxExtraRun: 4, Ranges: ['192.0.2.4-192.0.2.7'] }], rows: [], blockers: [], warnings: [], reserved_restored: null, residual_rows: 0, ...overrides })
-test('B9S6 模拟区分有效、假设、未知和退出残留；零和 null 显示不同', () => {
-  const e = mount('components/CompressionPreview.vue', undefined, { props: { compression: compression(), dataComplete: true } })
-  assert.match(e.inspect().text, /有效规划/)
-  assert.match(e.inspect().text, /预计清理后空位 4/)
-  assert.match(e.inspect().text, /TCP \/ 443.*192.0.2.4/)
+const compression = (overrides = {}) => ({ applicable: true, enabled: true, assumed: false, pending_review: false, pending_known: true, mode: 'normal', s0_rows: 8, other_new_rows: 2, add_rows: 86, normal_cap: 96, reserved: 4, hard_cap: 100, normal_budget: 86, peak: 96, borrowed: 0, expected_cleanup: 0, expected_after: 96, risk_limit: 10, current_extra_ipv4: 0, extra_ipv4: 8, max_extra_run: 4, per_port: [{ Protocol: 'TCP', Port: '443', ExtraIPv4: 8, MaxExtraRun: 4, Ranges: ['192.0.2.4-192.0.2.7', '192.0.2.12-192.0.2.15'] }], rows: [], blockers: [], warnings: [], reserved_restored: null, residual_rows: 0, ...overrides })
+const previewCompression = (overrides = {}) =>
+  mount('components/CompressionPreview.vue', undefined, { props: { compression: compression(overrides), dataComplete: true } })
+const alerts = view => view.nodes.filter(n => n.type?.name === 'NAlert').map(n => n.props.type)
+const disclosure = view => view.nodes.find(n => n.props?.['data-testid'] === 'compression-risk-ranges')
+const toggleRanges = (e, open) => disclosure(e.inspect()).props.onToggle({ currentTarget: { open } })
+const listedRanges = view => view.nodes.filter(n => n.type === 'li').map(n => n.children)
+
+test('B9S6 正常与关闭无试算时省略状态提示，保留压缩指标', () => {
+  const e = previewCompression()
+  const normal = e.inspect()
+  assert.deepEqual(alerts(normal), [])
+  assert.match(normal.text, /实例策略压缩：已开启/)
+  assert.match(normal.text, /预计清理后空位 4/)
+  assert.doesNotMatch(normal.text, /有效规划|normal|S1\/S2/)
   const automatic = e.inspect({ compression: compression({ automatic_risk: true, reserved: 0, normal_cap: 100 }) }).text
   assert.match(automatic, /常态上限 100，预留 0 条/)
-  assert.match(automatic, /峰值额外 IPv4 8/)
-  assert.doesNotMatch(automatic, /风险额度/)
-  const assumed = e.inspect({ compression: compression({ assumed: true, enabled: false, pending_review: true, peak: null, risk_limit: 0 }) }).text
-  assert.match(assumed, /假设启用的只读测算/)
-  assert.match(assumed, /共存峰值 未知/)
-  assert.match(assumed, /风险额度 0/)
-  assert.match(assumed, /关闭后待复查/)
-  const unknown = e.inspect({ dataComplete: false, compression: compression({ peak: null, pending_known: false, blockers: [{ Code: 'capacity', Message: '名额不足' }] }) }).text
-  assert.match(unknown, /实际占用 未知/)
-  assert.match(unknown, /待复查状态未知/)
-  assert.match(unknown, /capacity：名额不足/)
-  assert.doesNotMatch(unknown, /有效规划/)
+  assert.match(automatic, /本次额外放行 IPv4 8/)
+  assert.doesNotMatch(automatic, /风险额度|峰值额外 IPv4/)
+  const disabled = e.inspect({ compression: compression({ enabled: false, mode: 'disabled', pending_known: false }) })
+  assert.match(disabled.text, /实例策略压缩：已关闭/)
+  assert.match(disabled.text, /待复查状态未知/)
+  assert.deepEqual(alerts(disabled), [])
+  assert.doesNotMatch(disabled.text, /有效规划|disabled/)
+})
+test('I11-05 假设开启、证据不足和真实阻断分别出现，原因只显示消息', () => {
+  const e = previewCompression({ assumed: true, enabled: false, pending_review: true, risk_limit: 0 })
+  const assumed = e.inspect()
+  assert.match(assumed.text, /假设开启的试算/)
+  assert.match(assumed.text, /风险额度 0/)
+  assert.match(assumed.text, /关闭后待复查/)
+  assert.deepEqual(alerts(assumed), ['info'])
+  const unknown = e.inspect({
+    dataComplete: false,
+    compression: compression({
+      mode: 'blocked', assumed: true, enabled: false, peak: null,
+      blockers: [{ Code: 'risk_limit_exceeded', Message: '额外放行超过额度' }],
+      warnings: [{ Code: 'fixture_warning', Message: '检查待更新版本' }],
+    }),
+  })
+  assert.deepEqual(alerts(unknown), ['info', 'warning', 'error', 'error', 'warning'])
+  assert.match(unknown.text, /本次试算数据不完整/)
+  assert.match(unknown.text, /本次试算的压缩计划存在阻断/)
+  assert.match(unknown.text, /实际占用 未知.*共存峰值 未知/)
+  assert.doesNotMatch(unknown.text, /risk_limit_exceeded|fixture_warning|blocked/)
+  assert.match(unknown.text, /额外放行超过额度.*检查待更新版本.*查看全部额外范围/)
+  const unknownMode = e.inspect({ dataComplete: true, compression: compression({ mode: 'unknown' }) })
+  assert.deepEqual(alerts(unknownMode), ['warning'])
+  assert.match(unknownMode.text, /本次模拟数据不完整/)
+  assert.doesNotMatch(unknownMode.text, /unknown/)
+})
+test('I11-05 借用展示名额和清理估计，仅清理时按实测占用和候选给提示', () => {
+  const e = previewCompression({ mode: 'borrow', borrowed: 4, peak: 100, expected_cleanup: 4, expected_after: 96 })
+  const borrow = e.inspect()
+  assert.deepEqual(alerts(borrow), ['warning'])
+  assert.match(borrow.text, /本次模拟预计借用 4 条预留规则名额，共存峰值 100\/100 条。预计清理 4 条后剩 96 条/)
+  assert.doesNotMatch(borrow.text, /borrow/)
+  const overCap = e.inspect({ compression: compression({ mode: 'cleanup_only', s0_rows: 97 }) })
+  assert.deepEqual(alerts(overCap), ['warning'])
+  assert.match(overCap.text, /仅考虑清理，暂无压缩新增.*当前 97 条，已超过常态上限 96 条/)
+  assert.doesNotMatch(overCap.text, /cleanup_only|找到.*候选/)
+  const underCap = e.inspect({ compression: compression({ mode: 'cleanup_only', s0_rows: 10, residual_rows: 2 }) })
+  assert.match(underCap.text, /仅考虑清理.*找到 2 条残留候选/)
+  assert.doesNotMatch(underCap.text, /超过常态上限/)
+})
+test('I11-04 每实例默认收起，展开保留端口顺序、范围顺序与跨端口重复', () => {
+  const first = compression().per_port[0]
+  const second = { ...first, Port: '8443', ExtraIPv4: 4, Ranges: [first.Ranges[0]] }
+  const physicalRow = { protocol: 'TCP', port: '443,8443', cidr: '203.0.113.0/24' }
+  const e = previewCompression({ per_port: [first, second], rows: [physicalRow], risk_limit: 0 })
+  const other = previewCompression()
+  const before = e.inspect()
+  assert.equal(before.nodes.filter(n => n.type === 'details').length, 1)
+  assert.match(before.text, /查看全部额外范围（2 个端口 \/ 3 条）/)
+  assert.match(before.text, /本次额外放行 IPv4 8.*TCP \/ 443：.*额外 8，最大连续 4。.*共 2 条范围.*TCP \/ 8443：.*额外 4/)
+  assert.doesNotMatch(before.text, /192\.0\.2\.|超过额度/)
+  assert.deepEqual(alerts(before), [])
+  assert.deepEqual(before.nodes.find(n => n.type?.name === 'NDataTable').props.data, [physicalRow])
+  toggleRanges(e, true)
+  assert.deepEqual(listedRanges(e.inspect()), [...first.Ranges, ...second.Ranges])
+  assert.deepEqual(listedRanges(other.inspect()), [])
+  toggleRanges(e, false)
+  assert.equal(e.inspect().text, before.text)
+  assert.deepEqual(e.calls, [])
+
+  const adjacent = e.inspect({ compression: compression({
+    extra_ipv4: 256, max_extra_run: 256, per_port: [
+      { Protocol: 'TCP', Port: '80', ExtraIPv4: 128, MaxExtraRun: 128, Ranges: ['198.51.100.0-198.51.100.127'] },
+      { Protocol: 'TCP', Port: '443', ExtraIPv4: 128, MaxExtraRun: 128, Ranges: ['198.51.100.128-198.51.100.255'] },
+    ],
+  }) })
+  assert.match(adjacent.text, /本次额外放行 IPv4 256；最大连续额外地址数 256/)
+  assert.match(adjacent.text, /TCP \/ 80：.*额外 128，最大连续 128.*TCP \/ 443：.*额外 128，最大连续 128/)
+})
+test('I11-04 大量范围按需渲染，单端口 20 条与 40 个端口共 480 条完整可查', () => {
+  for (const [ports, rangesPerPort] of [[1, 20], [40, 12]]) {
+    const per_port = Array.from({ length: ports }, (_, group) => ({
+      Protocol: 'TCP', Port: String(10000 + group), ExtraIPv4: rangesPerPort, MaxExtraRun: 1,
+      Ranges: Array.from({ length: rangesPerPort }, (_, n) => `198.51.${group}.${n * 2}-198.51.${group}.${n * 2}`),
+    }))
+    const e = previewCompression({ per_port, extra_ipv4: ports * rangesPerPort, max_extra_run: 1 })
+    assert.ok(e.inspect().text.includes(`查看全部额外范围（${ports} 个端口 / ${ports * rangesPerPort} 条）`))
+    assert.doesNotMatch(e.inspect().text, /198\.51\./)
+    toggleRanges(e, true)
+    assert.deepEqual(listedRanges(e.inspect()), per_port.flatMap(port => port.Ranges))
+    toggleRanges(e, false)
+    assert.doesNotMatch(e.inspect().text, /198\.51\./)
+  }
+})
+test('I11-04 正确区分未知、确认零和部分范围缺失', () => {
+  const e = previewCompression({ extra_ipv4: null, max_extra_run: null, per_port: [] })
+  const unknown = e.inspect()
+  assert.match(unknown.text, /本次额外放行 IPv4 未知.*范围明细未知/)
+  assert.doesNotMatch(unknown.text, /无额外范围/)
+  assert.equal(disclosure(unknown), undefined)
+  const zero = e.inspect({ compression: compression({
+    extra_ipv4: 0, max_extra_run: 0,
+    per_port: [{ Protocol: 'TCP', Port: '80', ExtraIPv4: 0, MaxExtraRun: 0, Ranges: [] }],
+  }) })
+  assert.match(zero.text, /本次额外放行 IPv4 0.*无额外范围.*TCP \/ 80：\s*无额外地址/)
+  assert.equal(disclosure(zero), undefined)
+  const known = compression().per_port[0]
+  for (const Ranges of [undefined, null, []]) {
+    const missing = { ...known, Port: '80', Ranges }
+    const partial = e.inspect({ compression: compression({ per_port: [missing, known] }) })
+    assert.match(partial.text, /查看已知额外范围（1 个端口 \/ 2 条）.*TCP \/ 80：.*范围明细未知/)
+    assert.doesNotMatch(partial.text, /查看全部额外范围|无额外地址/)
+    const unavailable = e.inspect({ compression: compression({ per_port: [missing] }) })
+    assert.match(unavailable.text, /范围明细未知/)
+    assert.equal(disclosure(unavailable), undefined)
+  }
+  const noPorts = e.inspect({ compression: compression({ extra_ipv4: 0, per_port: [] }) })
+  assert.match(noPorts.text, /无额外范围/)
+  assert.equal(disclosure(noPorts), undefined)
 })
 test('B9S6 DryRun 物理执行单元接线保留压缩原 DTO', () => {
   const c = compression(), e = mount('components/DryRunResults.vue')

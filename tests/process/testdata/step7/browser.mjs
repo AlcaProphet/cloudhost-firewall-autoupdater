@@ -66,9 +66,20 @@ async function run(cdp) {
   log({step:'instance-save',screenshot:await screenshot(cdp,'b9s7-instance')})
   await navigate(cdp,app+'/#/dry-run')
   await clickText(cdp,'button','执行模拟测试')
-  await waitText(cdp,'有效规划')
+  await waitText(cdp,'实例策略压缩：已开启')
   await waitText(cdp,'共存峰值 96')
-  await waitText(cdp,'峰值额外 IPv4 2')
+  await waitText(cdp,'本次额外放行 IPv4 2')
+  const ranges = 'document.querySelector(\'[data-testid="compression-risk-ranges"]\')'
+  await waitText(cdp,'查看全部额外范围（2 个端口 / 4 条）')
+  assert(await evalJS(cdp,`!${ranges}.open && !${ranges}.querySelector('li')`), 'risk ranges are rendered before disclosure')
+  assert(!(await bodyText(cdp)).includes('有效规划'), 'normal compression still shows a status conclusion')
+  await evalJS(cdp,`${ranges}.querySelector('summary').click()`)
+  await waitFor(cdp,`${ranges}.open && ${ranges}.querySelectorAll('li').length === 4`)
+  const shownRanges = await evalJS(cdp,`[...${ranges}.querySelectorAll('li')].map(li => li.textContent)`)
+  const expectedRanges = ['203.0.113.1-203.0.113.1', '203.0.113.3-203.0.113.3']
+  assert(JSON.stringify(shownRanges) === JSON.stringify([...expectedRanges, ...expectedRanges]), 'unexpected extra IPv4 ranges: ' + shownRanges)
+  await evalJS(cdp,`${ranges}.querySelector('summary').click()`)
+  await waitFor(cdp,`!${ranges}.open && !${ranges}.querySelector('li')`)
   log({step:'lossy-preview',screenshot:await screenshot(cdp,'b9s7-preview')})
   await api('/api/sync/resume',{})
   const deadline=Date.now()+20000
