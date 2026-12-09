@@ -40,8 +40,25 @@ async function checkbox(cdp, label) {
   const ok=await evalJS(cdp,`(() => {const e=[...document.querySelectorAll('.n-checkbox')].find(e=>e.innerText.includes(${JSON.stringify(label)}));if(!e)return false;e.click();return true})()`)
   assert(ok,'checkbox unavailable: '+label)
 }
+async function readRuleDetails(cdp) {
+  return evalJS(cdp, `[...document.querySelectorAll('.dryrun-rule-section')].map(section => ({
+    headers: [...section.querySelectorAll('th')].map(header => header.innerText),
+    rows: [...section.querySelectorAll('tbody tr')].map(row => row.innerText),
+    empty: section.querySelector('[data-testid^="dryrun-empty-"]')?.innerText ?? '',
+    text: section.innerText,
+  }))`)
+}
 async function run(cdp) {
   await cdp.send('Network.enable')
+  await navigate(cdp, app + '/#/dry-run')
+  await clickText(cdp, 'button', '执行模拟测试')
+  await waitFor(cdp, "document.querySelectorAll('.dryrun-rule-section').length === 5")
+  const exactRules = await readRuleDetails(cdp)
+  assert(exactRules.filter(section => section.headers.includes('CIDR') &&
+    section.rows.some(row => row.includes('203.0.113.0/32'))).length === 2, 'expected both desired and new-rule tables with CIDR rows: ' + JSON.stringify(exactRules))
+  assert(exactRules.filter(section => section.empty && !section.headers.length && !section.rows.length).length === 3,
+    'expected three single-line states without empty tables: ' + JSON.stringify(exactRules))
+  assert(exactRules.every(section => !section.text.includes('No Data')), 'unexpected Naive UI empty table')
   await navigate(cdp, app + '/#/edgeone')
   await waitText(cdp,'策略压缩已关闭')
   await waitText(cdp,'保存绑定不会开启压缩')
@@ -80,6 +97,12 @@ async function run(cdp) {
   await waitText(cdp,'实例策略压缩：已开启')
   await waitText(cdp,'共存峰值 96')
   await waitText(cdp,'本次额外放行 IPv4 2')
+  const compressedRules = await readRuleDetails(cdp)
+  assert(compressedRules.length === 5 && compressedRules.every(section =>
+    section.empty && !section.headers.length && !section.rows.length && !section.text.includes('No Data')),
+  'compressed target rendered empty tables or omitted states: ' + JSON.stringify(compressedRules))
+  assert(compressedRules[3].empty.includes('物理目标预计新增 1 条') && !compressedRules[3].empty.includes('无需新增'),
+    'empty target rows hid the physical addition: ' + compressedRules[3].empty)
   const ranges = 'document.querySelector(\'[data-testid="compression-risk-ranges"]\')'
   await waitText(cdp,'查看全部额外范围（2 个端口 / 4 条）')
   assert(await evalJS(cdp,`!${ranges}.open && !${ranges}.querySelector('li')`), 'risk ranges are rendered before disclosure')

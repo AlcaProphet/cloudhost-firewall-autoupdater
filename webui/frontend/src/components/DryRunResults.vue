@@ -9,7 +9,7 @@
 import { NCard, NDataTable, NAlert, NSpace, NStatistic, NGrid, NGi, NTag, NButton } from 'naive-ui'
 import CompressionPreview from './CompressionPreview.vue'
 import { computed } from 'vue'
-import type { DryRunExecutionUnit, DryRunPreflight, DryRunResult, DryRunSimulation, DryRunSite, PlannedRule, RuleChange, PlanIssue, PlanMatch } from '../types'
+import type { DryRunExecutionUnit, DryRunPreflight, DryRunResult, DryRunSimulation, DryRunSite, PlannedRule, PlanIssue, PlanMatch } from '../types'
 import { cloudLabelMap } from '../constants'
 
 const props = defineProps<{
@@ -23,6 +23,7 @@ const props = defineProps<{
 }>()
 
 const units = computed(() => props.executionUnits || [])
+const unitsByKey = computed(() => new Map(units.value.map(unit => [unit.target_key, unit])))
 const assumedEdgeOne = computed(() => props.simulation?.mode === 'assumed_edgeone')
 const skippedEdgeOne = computed(() => props.simulation?.mode === 'skipped_no_valid_binding')
 const incompleteEdgeOnePreview = computed(() => units.value.some(unit => unit.sites.length > 0 && !unit.data_complete))
@@ -43,8 +44,10 @@ function sharedTargetKey(item: DryRunResult): string | undefined {
 }
 
 function scrollToExecutionUnit(key: string | undefined) {
-  const id = units.value.find(unit => unit.target_key === key)?.target_ids[0]
-  document.getElementById(`dryrun-unit-${id}`)?.scrollIntoView({ block: 'start' })
+  const id = key ? unitsByKey.value.get(key)?.target_ids[0] : undefined
+  if (id !== undefined) {
+    document.getElementById(`dryrun-unit-${id}`)?.scrollIntoView({ block: 'start' })
+  }
 }
 
 const preflightHint = computed(() => {
@@ -155,10 +158,6 @@ function resourceID(name: string): string {
   return start >= 0 && end > start ? name.slice(start + 1, end) : name
 }
 
-function emptyChange(): RuleChange[] {
-  return []
-}
-
 function desiredRows(rules: PlannedRule[]) {
   return (rules || []).map((r) => ({
     family: r.key.family,
@@ -179,6 +178,101 @@ function matchRows(matches: PlanMatch[]) {
     action: m.key.action,
     desc: m.description,
   }))
+}
+
+function incompleteInputs(item: DryRunResult, unit: DryRunExecutionUnit | undefined): string {
+  const reasons: string[] = []
+  if (item.dns_errors?.length) reasons.push('DNS 数据不完整')
+  if (item.cleanup_deferred?.some(issue => issue.code === 'edgeone_unavailable') ||
+    unit?.sites.some(site => !site.data_complete && item.edgeone_sites?.includes(site.zone_id))) {
+    reasons.push('EdgeOne 站点数据不完整')
+  }
+  return reasons.join('、')
+}
+
+function emptyMatchText(source: string, hasDesired: boolean, inputIssue: string): string {
+  if (!hasDesired) {
+    return inputIssue ? `${inputIssue}，无法判断${source}匹配。` : `本目标明细没有所需功能可供${source}匹配。`
+  }
+  const result = `未发现${source}精确匹配本次所需功能`
+  return inputIssue ? `${result}（${inputIssue}）。` : `${result}。`
+}
+
+function emptyAddText(item: DryRunResult, unit: DryRunExecutionUnit | undefined, inputIssue: string): string {
+  const compression = unit?.compression
+  const compressionBlocked = compression?.applicable && !compression.assumed &&
+    (compression.mode === 'blocked' || compression.blockers.length > 0)
+  const preflightType = preflightHint.value?.type
+  const blocked = preflightType === 'error' || preflightType === 'warning' || compressionBlocked || unit?.limit_exceeded
+  if (unit && unit.planned_add > 0) {
+    const count = `本目标明细无新增行。物理目标预计新增 ${unit.planned_add} 条`
+    return blocked || !unit.data_complete ? `${count}（仅供参考），见上方执行单元。` : `${count}，见上方执行单元。`
+  }
+  if (inputIssue) return `${inputIssue}，无法确认是否需要新增。`
+  if (item.conflicts?.length || unit?.conflicts.length) return '未计划新增，存在规则冲突。'
+  if (item.unsupported?.length) return '暂无新增行，部分所需功能平台无法实施。'
+  if (blocked) return '本目标明细无新增行，请查看上方的阻断或容量提示。'
+  if (!unit?.data_complete) return '执行单元数据不足，无法确认是否需要新增。'
+  if (!item.desired?.length) return '本目标明细未生成所需功能，暂无新增行。'
+  if (item.coverage_ready && unit.coverage_ready) return '无需新增，现有规则已覆盖本次所需功能。'
+  return '本目标明细无新增行，仍缺少完整的覆盖证据。'
+}
+
+function emptyCleanupText(item: DryRunResult, unit: DryRunExecutionUnit | undefined, inputIssue: string): string {
+  if (unit?.cleanup_candidates.length) {
+    return `本目标明细无候选行。物理目标有 ${unit.cleanup_candidates.length} 条清理候选，见上方执行单元。`
+  }
+  if (unit?.cleanup_protected.length) return '物理目标有受过渡保护的规则，见上方执行单元。'
+  if (inputIssue) return `${inputIssue}，无法确认是否有清理候选。`
+  if (!unit?.data_complete) return '执行单元数据不足，无法确认是否有清理候选。'
+  if (item.cleanup_deferred?.length) return '本次快照未发现 TAG 清理候选，清理延后原因见下方。'
+  return '本次快照未发现清理候选。'
+}
+
+function targetRuleSections(item: DryRunResult) {
+  const unit = unitsByKey.value.get(item.execution_target_key)
+  const snapshotFailed = Boolean(item.error || unit?.error)
+  const inputIssue = incompleteInputs(item, unit)
+  const desired = desiredRows(item.desired)
+  return [
+    {
+      key: 'desired',
+      title: '所需功能（完整期望集）',
+      columns: desiredColumns,
+      rows: desired,
+      emptyText: snapshotFailed
+        ? '云快照读取失败，无法显示所需功能。'
+        : inputIssue || '本目标明细未生成所需功能。',
+    },
+    {
+      key: 'owned',
+      title: '已由 TAG 规则满足',
+      columns: changeColumns,
+      rows: matchRows(item.satisfied_by_owned),
+      emptyText: snapshotFailed ? '云快照读取失败，无法判断 TAG 规则匹配。' : emptyMatchText('TAG 规则', desired.length > 0, inputIssue),
+    },
+    {
+      key: 'external',
+      title: '已由外部规则满足（只读，永不改动）',
+      columns: changeColumns,
+      rows: matchRows(item.satisfied_by_external),
+      emptyText: snapshotFailed ? '云快照读取失败，无法判断外部规则匹配。' : emptyMatchText('外部规则', desired.length > 0, inputIssue),
+    },
+    {
+      key: 'to-add',
+      title: '待新增',
+      columns: changeColumns,
+      rows: item.to_add || [],
+      emptyText: snapshotFailed ? '云快照读取失败，无法判断是否需要新增。' : emptyAddText(item, unit, inputIssue),
+    },
+    {
+      key: 'cleanup',
+      title: '清理候选（满足安全门后可清理，非确定删除）',
+      columns: changeColumns,
+      rows: item.cleanup_candidates || [],
+      emptyText: snapshotFailed ? '云快照读取失败，无法判断清理候选。' : emptyCleanupText(item, unit, inputIssue),
+    },
+  ]
 }
 
 function issueText(issue: PlanIssue): string {
@@ -312,53 +406,18 @@ function issueText(issue: PlanIssue): string {
               EdgeOne 站点：{{ item.edgeone_sites.join(', ') }}
             </div>
 
-            <div style="font-size: 14px; color: #666; margin-bottom: 4px">所需功能（完整期望集）</div>
-            <NDataTable
-              :columns="desiredColumns"
-              :data="desiredRows(item.desired)"
-              :bordered="true"
-              size="small"
-              :max-height="200"
-            />
-
-            <div style="font-size: 14px; color: #666; margin: 12px 0 4px">已由 TAG 规则满足</div>
-            <NDataTable
-              :columns="changeColumns"
-              :data="matchRows(item.satisfied_by_owned)"
-              :bordered="true"
-              size="small"
-              :max-height="200"
-            />
-
-            <div style="font-size: 14px; color: #666; margin: 12px 0 4px">已由外部规则满足（只读，永不改动）</div>
-            <NDataTable
-              :columns="changeColumns"
-              :data="matchRows(item.satisfied_by_external)"
-              :bordered="true"
-              size="small"
-              :max-height="200"
-            />
-
-            <div style="font-size: 14px; color: #2080f0; margin: 12px 0 4px">待新增</div>
-            <NDataTable
-              :columns="changeColumns"
-              :data="item.to_add?.length ? item.to_add : emptyChange()"
-              :bordered="true"
-              size="small"
-              :max-height="200"
-            />
-
-            <!-- 清理候选只是预览：必须表达「满足安全门后可清理」 -->
-            <div style="font-size: 14px; color: #f0a020; margin: 12px 0 4px">
-              清理候选（满足安全门后可清理，非确定删除）
+            <div v-for="section in targetRuleSections(item)" :key="section.key" class="dryrun-rule-section">
+              <div class="dryrun-rule-title" :class="`dryrun-rule-title--${section.key}`">{{ section.title }}</div>
+              <NDataTable
+                v-if="section.rows.length"
+                :columns="section.columns"
+                :data="section.rows"
+                :bordered="true"
+                size="small"
+                :max-height="200"
+              />
+              <p v-else class="dryrun-rule-empty" :data-testid="`dryrun-empty-${section.key}`">{{ section.emptyText }}</p>
             </div>
-            <NDataTable
-              :columns="changeColumns"
-              :data="item.cleanup_candidates?.length ? item.cleanup_candidates : emptyChange()"
-              :bordered="true"
-              size="small"
-              :max-height="200"
-            />
 
             <template v-if="item.cleanup_deferred?.length">
               <div style="font-size: 14px; color: #f0a020; margin: 12px 0 4px">清理延后原因</div>
@@ -393,3 +452,28 @@ function issueText(issue: PlanIssue): string {
     </template>
   </div>
 </template>
+
+<style scoped>
+.dryrun-rule-section + .dryrun-rule-section {
+  margin-top: 12px;
+}
+
+.dryrun-rule-title {
+  margin-bottom: 4px;
+  color: #666;
+  font-size: 14px;
+}
+
+.dryrun-rule-title--to-add {
+  color: #2080f0;
+}
+
+.dryrun-rule-title--cleanup {
+  color: #f0a020;
+}
+
+.dryrun-rule-empty {
+  margin: 0;
+  font-size: 14px;
+}
+</style>

@@ -19,12 +19,16 @@ function deferred() {
 function mount() {
   let now = 1000, active, calls = 0, state
   const messages = []
+  const scrolls = []
+  const document = {
+    getElementById: id => ({ scrollIntoView: options => scrolls.push({ id, block: options.block }) }),
+  }
   class ClockDate extends Date { constructor(...args) { super(...(args.length ? args : [now])) } }
   function evaluate(source, dependencies) {
     const module = { exports: {} }
     const js = ts.transpileModule(source, { reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })
     assert.equal((js.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error).length, 0)
-    new Script(js.outputText).runInNewContext({ module, exports: module.exports, require: dependencies, Error, Date: ClockDate, AbortController, setTimeout, clearTimeout,
+    new Script(js.outputText).runInNewContext({ module, exports: module.exports, require: dependencies, Error, Date: ClockDate, AbortController, document, setTimeout, clearTimeout,
       fetch: (url, options) => {
         assert.equal(url, '/api/sync/dryrun'); assert.equal(options.method, 'POST')
         assert.equal(options.body, undefined)
@@ -58,7 +62,8 @@ function mount() {
   const component = compile('components/DryRunResults.vue'), page = compile('views/RunTest.vue')
   const setup = page.setup({}, { expose() {} })
   function inspect() {
-    const texts = [], alerts = [], kinds = [], statistics = [], tables = []
+    const texts = [], alerts = [], kinds = [], statistics = [], tables = [], buttons = []
+    const emptySections = new Map()
     function visit(node) {
       if (typeof node === 'string') texts.push(node)
       else if (Array.isArray(node)) node.forEach(visit)
@@ -74,25 +79,29 @@ function mount() {
         if (kind === 'NAlert') alerts.push(node.props?.type)
         if (kind === 'NStatistic') statistics.push(node.props)
         if (kind === 'NDataTable') tables.push(node.props?.data)
+        if (kind === 'NButton') buttons.push(node)
+        const testId = node.props?.['data-testid']
+        if (testId?.startsWith('dryrun-empty-')) emptySections.set(testId.slice('dryrun-empty-'.length), node.children)
         if (node.children && typeof node.children === 'object' && !Array.isArray(node.children)) {
           for (const [key, slot] of Object.entries(node.children)) if (key !== '_' && typeof slot === 'function') visit(slot())
         } else visit(node.children)
       }
     }
     visit(page.render({}, [], {}, vue.proxyRefs(setup), {}, {}))
-    return { text: texts.join(' '), alerts, kinds, statistics, tables }
+    return { text: texts.join(' '), alerts, kinds, statistics, tables, buttons, emptySections }
   }
   function start() { active = deferred(); return setup.runDryRun() }
   function respond(body, status = 200) { now += 1000; active.resolve({ ok: status >= 200 && status < 300, status, json: async () => body }) }
   function reject(error) { now += 1000; active.reject(error) }
-  return { state, messages, inspect, start, click: () => setup.runDryRun(), respond, reject, calls: () => calls, now: () => now }
+  return { state, messages, scrolls, inspect, start, click: () => setup.runDryRun(), respond, reject, calls: () => calls, now: () => now }
 }
 const empty = { results: [], warnings: [] }
-const target = extra => ({ target_id: 7, provider: 'tc_cvm(sg-fixture)', domains: ['probe.invalid'], desired: [], satisfied_by_owned: [], satisfied_by_external: [], to_add: [], cleanup_candidates: [], cleanup_deferred: [], dns_errors: [], unsupported: [], conflicts: [], coverage_ready: false, error: '', ...extra })
+const target = extra => ({ target_id: 7, execution_target_key: 'fixture', provider: 'tc_cvm(sg-fixture)', domains: ['probe.invalid'], edgeone_sites: [], desired: [], satisfied_by_owned: [], satisfied_by_external: [], to_add: [], cleanup_candidates: [], cleanup_deferred: [], dns_errors: [], unsupported: [], conflicts: [], coverage_ready: false, error: '', ...extra })
 function noPreview(output) {
   assert.equal(output.kinds.includes('NGrid'), false, '未取得本次结果不能显示统计')
   assert.equal(output.kinds.includes('NCard'), false, '未取得本次结果不能显示目标卡片')
   assert.equal(output.alerts.includes('success'), false)
+  assert.equal(output.emptySections.size, 0)
   assert.doesNotMatch(output.text, /无待变更规则/)
 }
 test('首次未执行；首次等待隐藏预览；重复点击仅一个 POST', async () => {
@@ -150,6 +159,7 @@ test('无适用规则保留跳过卡片，不显示空规划表格', async () =>
   const out = e.inspect()
   assert.match(out.text, /无适用规则/); assert.match(out.text, /正式同步将跳过此目标/)
   assert.equal(out.kinds.filter(k => k === 'NCard').length, 1); assert.equal(out.tables.length, 0)
+  assert.equal(out.emptySections.size, 0)
   assert.doesNotMatch(out.text, /本次未返回目标预览/)
 })
 test('HTTP 200 的目标错误/DNS/限制/冲突独立展示；通知不冒充所有目标正常', async () => {
@@ -185,6 +195,140 @@ const executionUnit = extra => ({
   rules_read: 4, current_rule_count: 4, planned_add: 0, transition_peak: 4,
   limit: 100, limit_source: 'cvm_ingress_100', coverage_ready: true, data_complete: true,
   cleanup_candidates: [], cleanup_deletable: [], cleanup_protected: [], conflicts: [], error: '', ...extra,
+})
+
+const ruleKey = { family: 'ipv4', cidr: '192.0.2.1/32', protocol: 'TCP', port: '443', action: 'ACCEPT' }
+const desiredRule = { key: ruleKey, domains: ['probe.invalid'], implementable: true }
+const ownedMatch = { key: ruleKey, description: '[auto-ddns]' }
+const externalMatch = { key: ruleKey, description: '手工规则' }
+const ruleChange = { protocol: 'TCP', port: '443', action: 'ACCEPT', cidr: ruleKey.cidr, desc: '[auto-ddns]' }
+
+async function showRuleDetails(results, executionUnits = [executionUnit({ sites: [] })], extra = {}) {
+  const e = mount()
+  const pending = e.start()
+  e.respond({ results, warnings: [], execution_units: executionUnits, ...extra })
+  await pending
+  return { ...e.inspect(), scrolls: e.scrolls }
+}
+
+test('I11-07 全空且云快照失败，五个区块保留标题和对应原因', async () => {
+  const out = await showRuleDetails([target({ error: '云端拒绝读取' })], [
+    executionUnit({ sites: [], data_complete: false, error: '云快照读取失败' }),
+  ])
+  assert.equal(out.tables.length, 0)
+  assert.deepEqual([...out.emptySections.keys()], ['desired', 'owned', 'external', 'to-add', 'cleanup'])
+  for (const text of out.emptySections.values()) assert.match(text, /云快照读取失败/)
+  for (const title of ['所需功能', '已由 TAG 规则满足', '已由外部规则满足', '待新增', '清理候选']) {
+    assert.ok(out.text.includes(title))
+  }
+  assert.match(out.text, /云端拒绝读取/)
+  assert.doesNotMatch(out.text, /无需新增|无变更/)
+})
+
+test('I11-07 只渲染有数据的规则表，完整覆盖时显示无需新增', async () => {
+  const covered = target({ desired: [desiredRule], satisfied_by_owned: [ownedMatch], coverage_ready: true })
+  const partial = await showRuleDetails([covered])
+  assert.equal(partial.tables.length, 2)
+  assert.deepEqual([...partial.emptySections.keys()], ['external', 'to-add', 'cleanup'])
+  assert.match(partial.emptySections.get('external'), /未发现外部规则精确匹配本次所需功能/)
+  assert.match(partial.emptySections.get('to-add'), /无需新增.*已覆盖/)
+  assert.match(partial.emptySections.get('cleanup'), /本次快照未发现清理候选/)
+  assert.doesNotMatch(partial.text, /无变更/)
+
+  const full = await showRuleDetails([{
+    ...covered,
+    satisfied_by_external: [externalMatch],
+    to_add: [ruleChange],
+    cleanup_candidates: [ruleChange],
+  }])
+  assert.equal(full.tables.length, 5)
+  assert.equal(full.emptySections.size, 0)
+  assert(full.tables.every(rows => rows[0]?.cidr === ruleKey.cidr))
+})
+
+test('I11-07 DNS 和 EdgeOne 缺证时保留具体原因与已知行', async () => {
+  const dns = target({
+    dns_errors: [{ code: 'dns_failed', message: 'DNS 解析失败详情' }],
+    cleanup_deferred: [{ code: 'dns_failed', message: 'DNS 清理延后详情' }],
+  })
+  const emptyDNS = await showRuleDetails([dns], [executionUnit({ sites: [], data_complete: false })])
+  assert.equal(emptyDNS.tables.length, 0)
+  for (const text of emptyDNS.emptySections.values()) assert.match(text, /DNS 数据不完整/)
+  assert.match(emptyDNS.text, /DNS 解析失败详情/)
+  assert.match(emptyDNS.text, /DNS 清理延后详情/)
+  assert.doesNotMatch(emptyDNS.text, /无需新增|未发现清理候选/)
+
+  const partialDNS = await showRuleDetails([{ ...dns, desired: [desiredRule] }], [
+    executionUnit({ sites: [], data_complete: false, planned_add: 1 }),
+  ])
+  assert.equal(partialDNS.tables.length, 1)
+  assert.match(partialDNS.emptySections.get('external'), /未发现外部规则精确匹配.*DNS 数据不完整/)
+  assert.match(partialDNS.emptySections.get('to-add'), /预计新增 1 条（仅供参考）/)
+
+  const unavailableSite = site({ data_complete: false, reasons: ['snapshot_unavailable'], error: 'TEO 查询失败' })
+  const edgeone = await showRuleDetails([
+    target({ domains: [], edgeone_sites: [unavailableSite.zone_id] }),
+  ], [executionUnit({ sites: [unavailableSite], data_complete: false })])
+  assert.equal(edgeone.tables.length, 0)
+  for (const text of edgeone.emptySections.values()) assert.match(text, /EdgeOne 站点数据不完整/)
+  assert.match(edgeone.text, /TEO 查询失败/)
+})
+
+test('I11-07 清理候选和新增指向物理执行单元，共享目标可跳转', async () => {
+  const out = await showRuleDetails([
+    target({ edgeone_sites: ['zone-a'] }),
+    target({ target_id: 8, domains: [] }),
+  ], [executionUnit({ target_ids: [7, 8], planned_add: 1, cleanup_candidates: [ruleChange], cleanup_protected: [ruleChange] })])
+  assert.equal(out.tables.length, 0)
+  assert.equal(out.emptySections.size, 5)
+  assert.match(out.emptySections.get('to-add'), /物理目标预计新增 1 条.*执行单元/)
+  assert.match(out.emptySections.get('cleanup'), /物理目标有 1 条清理候选.*执行单元/)
+  assert.match(out.text, /受过渡保护\s+1/)
+  assert.match(out.text, /共用物理目标/)
+  const shared = out.buttons.find(button => button.children?.default?.().some(node => node.children === '查看共同执行单元'))
+  assert.ok(shared)
+  shared.props.onClick()
+  assert.deepEqual(out.scrolls, [{ id: 'dryrun-unit-7', block: 'start' }])
+})
+
+test('I11-07 缺少执行单元、规则冲突或真实规划受阻时不宣布无需新增', async () => {
+  const covered = target({ desired: [desiredRule], satisfied_by_owned: [ownedMatch], coverage_ready: true })
+  const useUnit = extra => [executionUnit({ sites: [], ...extra })]
+  const blocked = { applicable: true, assumed: false, mode: 'blocked', blockers: [{ Message: '压缩受阻' }] }
+  const conflict = { code: 'conflict', message: '存在规则冲突' }
+  const unsupported = { code: 'unsupported', message: '平台无法实施' }
+  const scenarios = [
+    { units: useUnit({ target_key: 'unrelated' }), hint: /执行单元数据不足/ },
+    { units: useUnit({ coverage_ready: false }), hint: /缺少完整的覆盖证据/ },
+    { units: useUnit({ conflicts: [conflict] }), hint: /存在规则冲突/ },
+    { units: useUnit(), result: { unsupported: [unsupported] }, hint: /平台无法实施/ },
+    { units: useUnit({ compression: blocked }), hint: /阻断或容量提示/ },
+    { units: useUnit({ limit_exceeded: true }), hint: /阻断或容量提示/ },
+    {
+      units: useUnit(),
+      response: { preflight: { state: 'overlap', protected_cidrs: [] } },
+      hint: /阻断或容量提示/,
+    },
+  ]
+  for (const { units, result, response, hint } of scenarios) {
+    const out = await showRuleDetails([{ ...covered, ...result }], units, response)
+    assert.match(out.emptySections.get('to-add'), hint)
+    assert.doesNotMatch(out.text, /无需新增|无变更/)
+  }
+
+  const assumed = await showRuleDetails([covered], useUnit({ compression: { ...blocked, assumed: true } }))
+  assert.match(assumed.emptySections.get('to-add'), /无需新增/)
+})
+
+test('I11-07 清理延后原因单独保留，资料不足时不宣布零候选', async () => {
+  const result = target({ cleanup_deferred: [{ message: '自定义保护原因' }] })
+  const observed = await showRuleDetails([result])
+  assert.match(observed.emptySections.get('cleanup'), /未发现 TAG 清理候选.*清理延后原因/)
+  assert.match(observed.text, /自定义保护原因/)
+
+  const incomplete = await showRuleDetails([result], [executionUnit({ data_complete: false })])
+  assert.match(incomplete.emptySections.get('cleanup'), /无法确认是否有清理候选/)
+  assert.match(incomplete.text, /自定义保护原因/)
 })
 
 test('假设启用显示只读口径、缓存观测时间和真实零新增；重跑清除旧标识', async () => {
