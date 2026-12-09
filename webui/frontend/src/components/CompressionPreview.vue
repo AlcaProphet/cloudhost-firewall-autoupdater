@@ -43,7 +43,10 @@ const columns = [
       <span v-if="compression.residual_rows > 0">找到 {{ number(compression.residual_rows) }} 条残留候选。</span>
     </NAlert>
     <p>实际占用 {{ dataComplete ? number(compression.s0_rows) : '未知' }}；同轮其他新增 {{ number(compression.other_new_rows) }}；压缩新增 {{ number(compression.add_rows) }}；常态上限 {{ compression.normal_cap }}，预留 {{ compression.reserved }} 条，硬上限 {{ compression.hard_cap }}。</p>
-    <p>常态新增预算 {{ number(compression.normal_budget) }}；共存峰值 {{ number(compression.peak) }}；临时借用 {{ number(compression.borrowed) }}；预计清理 {{ number(compression.expected_cleanup) }}；预计清理后规则 {{ number(compression.expected_after) }}；预计清理后空位 {{ compression.expected_after == null ? '未知' : compression.hard_cap - compression.expected_after }}。</p>
+    <p>
+      <span v-if="compression.enabled || compression.assumed">常态新增预算 {{ number(compression.normal_budget) }}；</span>
+      共存峰值 {{ number(compression.peak) }}；临时借用 {{ number(compression.borrowed) }}；预计清理 {{ number(compression.expected_cleanup) }}；预计清理后规则 {{ number(compression.expected_after) }}；预计清理后空位 {{ compression.expected_after == null ? '未知' : compression.hard_cap - compression.expected_after }}。
+    </p>
     <p><span v-if="!compression.automatic_risk">风险额度 {{ number(compression.risk_limit) }}；</span>当前额外 IPv4 {{ number(compression.current_extra_ipv4) }}；本次额外放行 IPv4 {{ number(compression.extra_ipv4) }}；最大连续额外地址数 {{ number(compression.max_extra_run) }}。旧残留计入风险，手工规则不抵扣。</p>
     <p>退出压缩：{{ !compression.pending_known ? '待复查状态未知' : compression.pending_review ? '关闭后待复查，旧放行仍可能残留' : '无待复查标记' }}；残留候选 {{ dataComplete ? number(compression.residual_rows) : '未知' }}；预留恢复 {{ compression.reserved_restored == null ? '未知' : compression.reserved_restored ? '当前快照已恢复' : '尚未恢复' }}。关闭开关不等于撤销云端放行。</p>
     <NAlert v-for="(b, i) in compression.blockers" :key="`b-${i}`" type="error">{{ b.Message }}</NAlert>

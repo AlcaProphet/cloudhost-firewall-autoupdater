@@ -109,22 +109,30 @@ test('B9S6 正常与关闭无试算时省略状态提示，保留压缩指标', 
   const normal = e.inspect()
   assert.deepEqual(alerts(normal), [])
   assert.match(normal.text, /实例策略压缩：已开启/)
+  assert.match(normal.text, /常态新增预算 86/)
   assert.match(normal.text, /预计清理后空位 4/)
   assert.doesNotMatch(normal.text, /有效规划|normal|S1\/S2/)
   const automatic = e.inspect({ compression: compression({ automatic_risk: true, reserved: 0, normal_cap: 100 }) }).text
   assert.match(automatic, /常态上限 100，预留 0 条/)
   assert.match(automatic, /本次额外放行 IPv4 8/)
   assert.doesNotMatch(automatic, /风险额度|峰值额外 IPv4/)
-  const disabled = e.inspect({ compression: compression({ enabled: false, mode: 'disabled', pending_known: false }) })
+  const disabled = e.inspect({
+    compression: compression({
+      enabled: false, mode: 'disabled', pending_known: false,
+      s0_rows: 1, other_new_rows: 0, add_rows: 0, normal_budget: 99, peak: 1, expected_after: 1,
+    }),
+  })
   assert.match(disabled.text, /实例策略压缩：已关闭/)
   assert.match(disabled.text, /待复查状态未知/)
+  assert.match(disabled.text, /预计清理后空位 99/)
   assert.deepEqual(alerts(disabled), [])
-  assert.doesNotMatch(disabled.text, /有效规划|disabled/)
+  assert.doesNotMatch(disabled.text, /有效规划|disabled|常态新增预算/)
 })
 test('I11-05 假设开启、证据不足和真实阻断分别出现，原因只显示消息', () => {
   const e = previewCompression({ assumed: true, enabled: false, pending_review: true, risk_limit: 0 })
   const assumed = e.inspect()
   assert.match(assumed.text, /假设开启的试算/)
+  assert.match(assumed.text, /常态新增预算 86/)
   assert.match(assumed.text, /风险额度 0/)
   assert.match(assumed.text, /关闭后待复查/)
   assert.deepEqual(alerts(assumed), ['info'])
