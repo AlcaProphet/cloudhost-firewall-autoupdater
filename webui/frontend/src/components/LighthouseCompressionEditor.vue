@@ -3,6 +3,7 @@ import { NAlert, NButton, NCard, NFormItem, NInputNumber, NModal, NSpace, NSwitc
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from '../api'
+import { targetRecordsLabel } from '../constants'
 import type { EdgeOneSite, LighthouseCompression, TargetConfig } from '../types'
 const props = defineProps<{ target: TargetConfig; disabled?: boolean }>()
 const router = useRouter()
@@ -66,7 +67,7 @@ onMounted(load)
 <template>
   <NCard title="EdgeOne 防火墙策略压缩" size="small" style="margin-top: 16px">
     <p>物理实例 {{ target.region }} · {{ target.resource_id }}。实例设置单独保存。</p>
-    <p v-if="(config?.target_ids?.length ?? 0) > 1">有 {{ config?.target_ids?.length }} 条目标记录指向此实例，并共用这份设置。</p>
+    <p v-if="config?.target_ids?.length">此设置适用于{{ targetRecordsLabel(config.target_ids) }}。</p>
     <NAlert v-if="error" type="error" style="margin-bottom: 12px">{{ error }}</NAlert>
     <NAlert v-if="notice" type="info" style="margin-bottom: 12px">{{ notice }}</NAlert>
     <NAlert v-if="config?.pending_review" type="warning">关闭后待复查（{{ config.pending_since }}）。云端旧放行可能仍有残留，须由正式回读证明已收窄。</NAlert>

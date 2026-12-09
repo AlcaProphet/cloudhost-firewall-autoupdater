@@ -96,7 +96,7 @@ async function run(cdp) {
   await waitText(cdp,'保存实例压缩设置')
   await waitFor(cdp,`[...document.querySelectorAll('button')].some(e=>e.innerText.trim()==='保存实例压缩设置'&&!e.disabled)`)
   assert(await evalJS(cdp, `${reserveInput}?.value === '4'`), 'default reserve is not 4')
-  assert(!(await bodyText(cdp)).includes('别名 1'), 'single target showed an unexplained alias')
+  await waitText(cdp, '此设置适用于目标记录 #1')
   await setReserve(cdp,0)
   await toggleCompression(cdp)
   await exactButton(cdp,'保存实例压缩设置')
@@ -159,8 +159,41 @@ async function run(cdp) {
   while(Date.now()<deadline){const s=await api('/api/sync/status');if(s.last_round?.added===1&&!s.round_started_at)break;await sleep(100)}
   assert((await api('/api/sync/status')).last_round?.added===1,'formal compression failed')
   await api('/api/sync/pause',{})
+  const [original] = await api('/api/targets')
+  const { cloud_type, region, resource_id } = original
+  await api('/api/targets', { cloud_type, region, resource_id })
+  const [, additional] = await api('/api/targets')
+  const cleanupRecordLabel = `目标记录 #${original.id}、#${additional.id}`
+  await navigate(cdp, app + '/#/targets')
+  const targetTableIDs = '[...document.querySelectorAll(".n-data-table tbody tr td:first-child")].map(cell => cell.innerText)'
+  await waitFor(cdp, `JSON.stringify(${targetTableIDs}) === ${JSON.stringify(JSON.stringify([`#${original.id}`, `#${additional.id}`]))}`)
   await navigate(cdp,app+'/#/edgeone')
   await waitText(cdp,'策略压缩已开启')
+  await waitText(cdp, `此设置适用于${cleanupRecordLabel}`)
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: false })
+  await waitFor(cdp, 'innerWidth === 390')
+  await evalJS(cdp, `document.querySelector('.n-select').querySelector('.n-base-selection').click()`)
+  const cleanupOptions = 'document.querySelectorAll(".target-record-menu .n-base-select-option__content")'
+  await waitFor(cdp, `${cleanupOptions}.length === 1`)
+  assert(await evalJS(cdp, `(() => {
+    const option = ${cleanupOptions}[0]
+    return option.innerText.includes(${JSON.stringify(cleanupRecordLabel)}) &&
+      option.scrollWidth <= option.clientWidth + 1 && option.getBoundingClientRect().right <= innerWidth + 1
+  })()`), 'cleanup dropdown clipped the shared target record label')
+  await clickText(cdp, '.target-record-menu .n-base-select-option', cleanupRecordLabel)
+  await exactButton(cdp,'只读预览清理范围')
+  await waitText(cdp,'确认删除 EdgeOne TAG 规则')
+  await waitText(cdp, `${cleanupRecordLabel}；站点 zone-browser7`)
+  const previewRequest = cdp.events.filter(e => e.method === 'Network.requestWillBeSent' &&
+    e.params.request.method === 'POST' && e.params.request.url === app + '/api/edgeone/firewall-cleanup/preview').at(-1)
+  assert(JSON.stringify(JSON.parse(previewRequest.params.request.postData)) === JSON.stringify({ target_ids: [original.id] }),
+    'cleanup preview did not submit just the representative target record')
+  assert(await evalJS(cdp, `(() => {
+    const modal = [...document.querySelectorAll('.n-modal')].find(e => e.innerText.includes('确认删除 EdgeOne TAG 规则'))
+    return modal.getBoundingClientRect().right <= innerWidth + 1 && modal.innerText.includes(${JSON.stringify(cleanupRecordLabel)})
+  })()`), 'cleanup preview overflowed or lost its expanded record scope')
+  await exactButton(cdp,'取消')
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
   await checkbox(cdp,'全部已配置目标')
   await exactButton(cdp,'只读预览清理范围')
   await waitText(cdp,'确认删除 EdgeOne TAG 规则')
@@ -205,9 +238,12 @@ async function run(cdp) {
   assert(postCount()===2,'refresh submitted a new confirmation')
   const operation=await api('/api/edgeone/firewall-cleanup/'+saved.operation_id)
   assert(operation.cleared&&operation.targets[0].confirmed_deleted===1,'cleanup result wrong')
+  await waitText(cdp, `（${cleanupRecordLabel}）`)
   await evalJS(cdp, `[...document.querySelectorAll('.n-alert')].find(e => e.innerText.includes('已清空：所有所选目标'))?.scrollIntoView({ block: 'center' })`)
   await sleep(300)
   log({step:'accepted-response-aborted-and-recovered',postCount:postCount(),operation,screenshot:await screenshot(cdp,'b9s7-cleanup')})
+  await navigate(cdp, app + '/#/')
+  await waitText(cdp, '目标记录 2 条')
   const errors=cdp.events.filter(e=>e.method==='Runtime.exceptionThrown')
   assert(errors.length===0,'page exception: '+JSON.stringify(errors))
   log({result:'pass'})

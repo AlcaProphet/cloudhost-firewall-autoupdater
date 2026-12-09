@@ -287,7 +287,7 @@ onUnmounted(() => {
       <NGi>
         <NCard title="统计概览" style="min-height: 200px">
           <NSpace vertical size="large" style="margin-top: 20px">
-            <div style="font-size: 20px">云资源目标 <b style="font-size: 28px">{{ stats.targets }}</b> 个</div>
+            <div style="font-size: 20px">目标记录 <b style="font-size: 28px">{{ stats.targets }}</b> 条</div>
             <div style="font-size: 20px">域名规则 <b style="font-size: 28px">{{ stats.rules }}</b> 条</div>
             <div style="font-size: 14px; color: #888">以下为本次启动后的最近一轮同步统计</div>
             <div style="font-size: 20px">

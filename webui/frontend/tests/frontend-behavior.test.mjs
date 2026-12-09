@@ -157,7 +157,7 @@ for (const newerFirst of [false, true]) {
     const old = e.s.fetchStats(), latest = e.s.fetchStats(); join(t, [a, b], [old, latest])
     if (newerFirst) { b.resolve([{}, {}]); await latest; a.resolve([{}]); await old }
     else { a.resolve([{}]); await old; b.resolve([{}, {}]); await latest }
-    assert.match(e.inspect().text, /云资源目标 2 个/, 'R21_STATS_SEQUENCE')
+    assert.match(e.inspect().text, /目标记录 2 条/, 'R21_STATS_SEQUENCE')
     assert.match(e.inspect().text, /域名规则 2 条/)
   })
 }

@@ -2,8 +2,8 @@
 import { NDataTable, NButton, NModal, NForm, NFormItem, NInput, NSelect, NSpace, NSwitch, NTag, useMessage } from 'naive-ui'
 import { ref, onMounted, onUnmounted, h, watch, computed, nextTick } from 'vue'
 import { request, RequestError } from '../api'
-import { cloudLabelMap } from '../constants'
-import type { DomainRule } from '../types'
+import { cloudResourceLabel, targetRecordsLabel } from '../constants'
+import type { DomainRule, TargetConfig } from '../types'
 
 const rules = ref<DomainRule[]>([])
 const showModal = ref(false)
@@ -54,14 +54,18 @@ async function load(failureLabel = '加载规则失败') {
 
 async function loadTargets() {
   try {
-    const data = await request<any[]>('/api/targets')
-    targetOptions.value = data.map((t: any) => ({
-      label: `${cloudLabelMap[t.cloud_type] || t.cloud_type} / ${t.resource_id}`,
+    const data = await request<TargetConfig[]>('/api/targets')
+    targetOptions.value = data.map(t => ({
+      label: `${cloudResourceLabel(t)} · ${targetRecordsLabel([t.id])}`,
       value: t.id,
     }))
   } catch (e: any) {
     message.error(`加载目标失败: ${e.message}`)
   }
+}
+
+function ruleTargetLabel(id: number): string {
+  return targetOptions.value.find(option => option.value === id)?.label ?? targetRecordsLabel([id])
 }
 
 onMounted(async () => {
@@ -215,10 +219,7 @@ const columns = [
     title: '适用目标', key: 'targets',
     render(row: any) {
       if (!row.targets || row.targets.length === 0) return '全部'
-      return row.targets.map((id: number) => {
-        const opt = targetOptions.value.find(o => o.value === id)
-        return opt ? opt.label : `#${id}`
-      }).join(', ')
+      return row.targets.map(ruleTargetLabel).join('；')
     }
   },
   {
@@ -256,7 +257,8 @@ const columns = [
           <NSelect v-model:value="form.action" :options="actionOptions" />
         </NFormItem>
         <NFormItem label="适用目标">
-          <NSelect v-model:value="form.targets" :options="targetOptions" multiple placeholder="留空 = 全部目标" clearable />
+          <NSelect v-model:value="form.targets" :options="targetOptions" multiple :virtual-scroll="false"
+            :menu-props="{ class: 'target-record-menu' }" placeholder="留空 = 全部目标" clearable />
         </NFormItem>
         <NFormItem label="备注">
           <NInput v-model:value="form.comment" placeholder="可选" />
@@ -282,7 +284,7 @@ const columns = [
         <p>域名：{{ pendingDelete.host }}</p>
         <p>协议 / 端口 / 动作：{{ pendingDelete.protocol }} / {{ pendingDelete.ports }} / {{ pendingDelete.action }}</p>
         <p>IP 版本：{{ pendingDelete.enable_ipv6 ? 'IPv4+6' : '仅IPv4' }}</p>
-        <p>适用目标：{{ pendingDelete.targets.length === 0 ? '全部目标' : pendingDelete.targets.map(id => targetOptions.find(option => option.value === id)?.label || `#${id}`).join('；') }}</p>
+        <p>适用目标：{{ pendingDelete.targets.length === 0 ? '全部目标' : pendingDelete.targets.map(ruleTargetLabel).join('；') }}</p>
       </div>
       <p style="line-height: 1.7">删除后，后续同步将不再包含这条规则。不再需要的当前 TAG 云规则可能在满足安全条件后被清理；若目标已无适用规则，则会跳过该目标并保留已有云规则。</p>
       <NSpace justify="end">

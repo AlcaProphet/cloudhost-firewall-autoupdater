@@ -2,6 +2,7 @@
 import { NAlert, NButton, NCard, NCheckbox, NDataTable, NModal, NSelect, NSpace } from 'naive-ui'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { request, RequestError } from '../api'
+import { cloudResourceLabel, targetRecordsLabel } from '../constants'
 import type { CleanupOperation, CleanupPreview, TargetConfig } from '../types'
 const props = defineProps<{ targets: TargetConfig[]; edgeEnabled: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
@@ -13,14 +14,17 @@ const pending = ref<{ preview_id: string; disable_edgeone: boolean } | null>(nul
 const busy = computed(() => previewing.value || submitting.value || reading.value)
 const running = computed(() => operation.value && ['queued', 'running'].includes(operation.value.status))
 const options = computed(() => {
-  const physical = new Map<string, { label: string; value: number }>()
+  const physical = new Map<string, { target: TargetConfig; ids: number[] }>()
   for (const t of props.targets) {
     const key = JSON.stringify([t.cloud_type, t.region, t.resource_id])
     const existing = physical.get(key)
-    if (existing) existing.label += ` / #${t.id}`
-    else physical.set(key, { value: t.id, label: `${t.cloud_type} · ${t.region} · ${t.resource_id}（别名 #${t.id}）` })
+    if (existing) existing.ids.push(t.id)
+    else physical.set(key, { target: t, ids: [t.id] })
   }
-  return [...physical.values()]
+  return [...physical.values()].map(({ target, ids }) => ({
+    value: target.id,
+    label: `${cloudResourceLabel(target)}（${targetRecordsLabel(ids)}）`,
+  }))
 })
 const storageKey = 'fwalizer-edgeone-cleanup'
 let active = true
@@ -159,11 +163,12 @@ onMounted(async () => {
 </script>
 <template>
   <NCard title="删除 EdgeOne TAG 规则" size="small" style="margin-top: 16px">
-    <p>选择一个或多个物理目标，包含已解绑但仍配置的目标；同实例别名合并。安全组只处理受管入站规则。</p>
+    <p>每台实例或每个安全组只列一项，已解绑但仍配置的资源也可选择。安全组只处理受管入站规则。</p>
     <NAlert type="warning">此操作会撤除当前 TAG 下已确认且可定位的回源规则，包括仍在使用的规则，可能中断回源及依赖它的 DNS 访问。共享安全组的全部关联实例也会受影响。若 EdgeOne 保持开启且后续同步具备准入条件，规则可能自动重建。总暂停时仍可执行手动清理。</NAlert>
     <NSpace vertical style="margin-top: 12px">
       <NCheckbox v-model:checked="all" :disabled="busy || !!running || !!pending">全部已配置目标</NCheckbox>
-      <NSelect v-model:value="selected" multiple :options="options" :disabled="all || busy || !!running || !!pending" placeholder="明确选择目标（空选择不会清理全部）" />
+      <NSelect v-model:value="selected" multiple :options="options" :disabled="all || busy || !!running || !!pending"
+        :virtual-scroll="false" :menu-props="{ class: 'target-record-menu' }" placeholder="明确选择目标（空选择不会清理全部）" />
       <NSpace><NButton size="large" type="error" :loading="previewing" :disabled="busy || !!running || !!pending || (!all && !selected.length)" @click="buildPreview">只读预览清理范围</NButton></NSpace>
       <NAlert v-if="error" type="error">{{ error }}</NAlert>
       <p v-if="pending">待核对预览 {{ pending.preview_id }}；原选项：{{ pending.disable_edgeone ? '先关闭全部站点的 EdgeOne 同步' : '保持 EdgeOne 开关' }}。</p>
@@ -172,7 +177,7 @@ onMounted(async () => {
         <p>操作 {{ operation.operation_id }}：{{ label(operation.status) }}；TAG [{{ operation.tag || '等待查询' }}]；开关动作 {{ label(operation.switch_action || '等待查询') }}。{{ operation.reason_code || '' }}</p>
         <NAlert :type="operation.cleared ? 'success' : 'warning'">{{ operation.cleared ? '已清空：所有所选目标均可信回读且当前 TAG 零残留' : '尚未证明已清空；任务结束不等于规则已清空' }}</NAlert>
         <div v-for="t in operation.targets" :key="t.target_ids.join(',')" style="overflow-wrap: anywhere; line-height: 1.9">
-          <b>{{ t.cloud_type }} · {{ t.region }} · {{ t.resource_id }}（{{ t.target_ids.join(', ') }}）</b>
+          <b>{{ cloudResourceLabel(t) }}（{{ targetRecordsLabel(t.target_ids) }}）</b>
           <p>云确认删除 {{ t.confirmed_deleted }}；回读已不存在 {{ count(t.absent_rows) }}；当前 TAG 残留 {{ count(t.remaining_rows) }}；回读{{ t.readback_verified ? '可信' : '未验证' }}；{{ t.outcome_unknown ? '提交结果未知' : '无提交未知标记' }}。{{ t.status }} {{ t.reason_code || '' }}</p>
         </div>
         <NSpace><NButton size="large" :loading="reading" :disabled="reading" @click="readResult">重新查询进度</NButton><NButton size="large" :disabled="busy || !!running" @click="resetResult">结束查看，重新预览</NButton></NSpace>
@@ -183,8 +188,8 @@ onMounted(async () => {
         <p>范围：{{ preview.scope === 'all' ? '全部已配置目标' : '所选目标' }}；TAG [{{ preview.tag }}]；{{ preview.summary.targets }} 个物理目标，可删 {{ preview.summary.deletable_rows }} 行，跳过 {{ preview.summary.skipped_rows }} 行，未读 {{ preview.summary.targets_unread }} 个目标。有效至 {{ preview.expires_at || '无可执行标识' }}。</p>
         <NAlert type="error">确认将撤除上述可删物理行，可能中断回源。未读与跳过项会保留，执行前云端或配置变化可能导致拒绝。开启同步后可能自动重建。</NAlert>
         <p v-for="(w, i) in preview.warnings" :key="i">{{ w }}</p>
-        <NCard v-for="t in preview.targets" :key="t.target_ids.join(',')" size="small" style="margin-top: 12px" :title="`${t.cloud_type} · ${t.region} · ${t.resource_id}`">
-          <p>别名 {{ t.target_ids.join(', ') }}；站点 {{ t.sites.map(s => s.zone_id).join(', ') || '已解绑／无绑定' }}；快照版本 {{ t.revision || '未知' }}；{{ t.status === 'unread' ? '未读' : '已读' }} {{ t.reason || '' }}。</p>
+        <NCard v-for="t in preview.targets" :key="t.target_ids.join(',')" size="small" style="margin-top: 12px; overflow-wrap: anywhere" :title="cloudResourceLabel(t)">
+          <p>{{ targetRecordsLabel(t.target_ids) }}；站点 {{ t.sites.map(s => s.zone_id).join(', ') || '已解绑／无绑定' }}；快照版本 {{ t.revision || '未知' }}；{{ t.status === 'unread' ? '未读' : '已读' }} {{ t.reason || '' }}。</p>
           <p>可删 {{ t.deletable_rows }}，跳过 {{ t.skipped_rows }}，其他保留 {{ t.retained_rows }}；DNS：{{ label(t.dns_dependency.status) }} {{ t.dns_dependency.reason || '' }}</p>
           <NDataTable v-if="t.rows.length" :columns="columns" :data="t.rows" :scroll-x="900" />
         </NCard>

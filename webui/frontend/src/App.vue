@@ -105,3 +105,10 @@ onMounted(applyTheme)
     </NMessageProvider>
   </NConfigProvider>
 </template>
+
+<style>
+.n-base-select-menu.target-record-menu .n-base-select-option .n-base-select-option__content {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+</style>

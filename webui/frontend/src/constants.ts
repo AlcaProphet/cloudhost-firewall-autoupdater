@@ -1,5 +1,6 @@
 // 共享云产品选项、中文名映射与资源 ID 输入提示
 import type { SelectOption } from 'naive-ui'
+import type { TargetConfig } from './types'
 
 // 云产品选项（与后端 config.CloudType 一致）
 export const cloudOptions: SelectOption[] = [
@@ -14,6 +15,14 @@ export const cloudOptions: SelectOption[] = [
 export const cloudLabelMap: Record<string, string> = {}
 for (const o of cloudOptions) {
   cloudLabelMap[String(o.value)] = String(o.label)
+}
+
+export function cloudResourceLabel(target: Pick<TargetConfig, 'cloud_type' | 'region' | 'resource_id'>): string {
+  return `${cloudLabelMap[target.cloud_type] || target.cloud_type} · ${target.region} · ${target.resource_id}`
+}
+
+export function targetRecordsLabel(ids: readonly number[]): string {
+  return `目标记录 ${ids.map(id => `#${id}`).join('、')}`
 }
 
 // 云类型 → 资源 ID 输入提示（placeholder 文案）

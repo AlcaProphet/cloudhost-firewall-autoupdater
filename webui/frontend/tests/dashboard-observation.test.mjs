@@ -115,7 +115,7 @@ test('I8R13 无轮次用暂无记录，目标与规则数量仍显示当前配�
   const { text } = view(s)
   assert.match(text, /最近同步增删 暂无记录/)
   assert.doesNotMatch(text, /最近同步 新增 0 \/ 删除 0/)
-  assert.match(text, /云资源目标 3 个/)
+  assert.match(text, /目标记录 3 条/)
   assert.match(text, /域名规则 7 条/)
   assert.equal(s.healthHint.value, null)
 })

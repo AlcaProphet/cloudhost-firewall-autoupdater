@@ -33,7 +33,7 @@ test('B9S6 实例读取别名和全部站点；开启必须确认，取消零写
   const e = editor(async (url, opts) => url === '/api/edgeone/sites' ? { sites: [site] } : cfg(opts?.method === 'PUT' ? { enabled: true, reserved_rules: 0 } : {}))
   await e.mounted()
   assert.equal(e.s.reservedRules.value, 4)
-  assert.match(e.inspect().text, /2 条目标记录指向此实例/)
+  assert.match(e.inspect().text, /此设置适用于目标记录 #1、#2/)
   assert.match(e.inspect().text, /常态上限为 96 条/)
   e.s.reservedRules.value = 0
   e.s.enabled.value = true
@@ -73,7 +73,7 @@ test('B9S6 实例保存单在途、关闭后待复查可见；卸载后晚到不
 })
 test('B9S6 新绑、改绑、多实例及别名即时提示；过时读取不能覆盖新选择', async () => {
   const old = deferred()
-  const e = mount('components/LighthouseBindingHints.vue', async url => url.includes('/1/') ? old.promise : cfg({ resource_id: 'lh-b', enabled: true, reserved_rules: 7 }), { props: { targets, targetIds: [1, 2, 3, 4] } })
+  const e = mount('components/LighthouseBindingHints.vue', async url => url.includes('/1/') ? old.promise : cfg({ resource_id: 'lh-b', target_ids: [3, 5], enabled: true, reserved_rules: 7 }), { props: { targets, targetIds: [1, 2, 3, 4] } })
   assert.equal(e.s.instances.value.length, 2)
   assert.match(e.inspect().text, /状态未知/)
   assert.match(e.inspect().text, /绕过 EdgeOne/)
@@ -81,6 +81,8 @@ test('B9S6 新绑、改绑、多实例及别名即时提示；过时读取不能
   old.resolve(cfg()); await turn()
   assert.equal(e.s.states.value[1], undefined)
   assert.match(e.inspect().text, /已开启.*预留 7 条规则/)
+  assert.match(e.inspect().text, /此设置适用于目标记录 #3、#5/)
+  assert.doesNotMatch(e.inspect().text, /目标记录 #1/)
   assert.equal(puts(e).length, 0)
   assert.equal(posts(e).length, 0)
 })
@@ -264,6 +266,58 @@ test('B9S6 清理空选择零请求、显式全部、物理别名合并且保留
   e.s.cancel(); await e.s.confirm()
   assert.equal(posts(e).length, 1)
 })
+test('I11-09 清理按云资源选取代表 ID，预览和结果保留各自返回的记录范围', async () => {
+  const unlabeledTarget = { ...target(6, 'sg-shared'), cloud_type: 'tc_cvm' }
+  const response = preview()
+  const result = op({ status: 'completed', targets: [{ ...response.targets[0], confirmed_deleted: 1 }] })
+  const e = cleanup(async url => url.endsWith('/preview') ? response : result)
+  const options = () => e.inspect().nodes.find(node => node.type?.name === 'NSelect').props.options
+  e.inspect({ targets: [target(), target(2), unlabeledTarget, { ...unlabeledTarget, id: 7, region: 'ap-other' }] })
+  assert.deepEqual(Array.from(options(), ({ label, value }) => [label, value]), [
+    ['腾讯云轻量云 · ap-test · lh-a（目标记录 #1、#2）', 1],
+    ['腾讯云CVM · ap-test · sg-shared（目标记录 #6）', 6],
+    ['腾讯云CVM · ap-other · sg-shared（目标记录 #7）', 7],
+  ])
+  e.s.selected.value = [1]
+  await e.s.buildPreview()
+  assert.deepEqual(JSON.parse(posts(e)[0][1].body), { target_ids: [1] })
+  const afterRefresh = e.inspect({ targets: [target(10), target(11), unlabeledTarget] })
+  assert.deepEqual(Array.from(options(), option => option.value), [10, 6])
+  assert.match(afterRefresh.text, /目标记录 #1、#2；站点 zone-a/)
+  assert.ok(afterRefresh.nodes.some(node => node.props?.title === '腾讯云轻量云 · ap-test · lh-a'))
+  await e.s.confirm()
+  assert.deepEqual(JSON.parse(posts(e)[1][1].body), { preview_id: 'preview-a', disable_edgeone: false })
+  assert.match(e.inspect().text, /腾讯云轻量云 · ap-test · lh-a（目标记录 #1、#2）/)
+})
+
+test('I11-09 域名规则可区分同资源记录及跨地域资源，保存整数 ID 并回显导入后的编号', async () => {
+  const first = { ...target(2, 'sg-shared'), cloud_type: 'tc_cvm' }
+  const initial = [first, { ...first, id: 5 }, { ...first, id: 9, region: 'ap-other' }]
+  const rule = { id: 1, host: 'example.test', protocol: 'TCP', ports: '443', action: 'ACCEPT', targets: [5, 12] }
+  const e = mount('views/Rules.vue', async url => url === '/api/targets' ? initial : [rule])
+  await e.mounted()
+  e.s.openEdit(rule)
+  const select = e.inspect().nodes.find(node => node.type?.name === 'NSelect' && node.props.placeholder === '留空 = 全部目标')
+  assert.deepEqual(Array.from(select.props.options, ({ label, value }) => [label, value]), [
+    ['腾讯云CVM · ap-test · sg-shared · 目标记录 #2', 2],
+    ['腾讯云CVM · ap-test · sg-shared · 目标记录 #5', 5],
+    ['腾讯云CVM · ap-other · sg-shared · 目标记录 #9', 9],
+  ])
+  const column = e.s.columns.find(column => column.key === 'targets')
+  assert.equal(column.render(rule), '腾讯云CVM · ap-test · sg-shared · 目标记录 #5；目标记录 #12')
+  assert.equal(column.render({ targets: [] }), '全部')
+  select.props['onUpdate:value']([5, 9])
+  await e.s.saveRule()
+  assert.deepEqual(JSON.parse(puts(e)[0][1].body).targets, [5, 9])
+  e.s.openDeleteConfirm(rule)
+  assert.match(e.inspect().text, /适用目标：.*目标记录 #5；目标记录 #12/)
+
+  const imported = mount('views/Rules.vue', async url => url === '/api/targets' ? [{ ...first, id: 17 }] : [{ ...rule, targets: [17] }])
+  await imported.mounted()
+  const importedColumn = imported.s.columns.find(column => column.key === 'targets')
+  assert.match(importedColumn.render(imported.s.rules.value[0]), /目标记录 #17$/)
+})
+
 test('B9S6 预览重复点击单请求、未读不授权，过期需重新预览', async () => {
   const pending = deferred(), e = cleanup(() => pending.promise)
   e.s.selected.value = [1]
