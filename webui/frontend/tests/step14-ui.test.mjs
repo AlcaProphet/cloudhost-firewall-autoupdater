@@ -48,7 +48,7 @@ for (const tc of [
 
 test('B8S14 仪表盘展示两侧启用/到期和四类站点确认状态', async () => {
   const sites = [
-    site({ zone_id: 'zone-pending', confirmation_state: 'not_attempted' }),
+    site({ zone_id: 'zone-pending', pending_version: 'v2', last_query_at: '2026-11-14T01:02:03Z' }),
     site({ zone_id: 'zone-unknown', confirmation_state: 'unknown' }),
     site({ zone_id: 'zone-accepted', confirmation_state: 'accepted' }),
     site({ zone_id: 'zone-effective', actual_effective: true }),
@@ -60,12 +60,12 @@ test('B8S14 仪表盘展示两侧启用/到期和四类站点确认状态', asyn
   const text = e.inspect().text
   assert.match(text, /DNS：已启用并生效；下次到期：/)
   assert.match(text, /EdgeOne：已启用并生效；下次到期：/)
-  assert.match(text, /待确认/)
-  assert.match(text, /结果未知/)
+  assert.match(text, /有新版本待确认/)
+  assert.match(text, /确认结果未知/)
   assert.match(text, /已确认，等待生效/)
   assert.match(text, /已生效/)
   assert.match(text, /暂无可显示的目标覆盖记录/)
-  assert.match(text, /最近查询：暂无记录/)
+  assert.match(text, /最近成功查询 暂无记录/)
 })
 
 test('B8S14 仪表盘 EdgeOne 状态乱序响应只接受最新请求', async () => {
@@ -109,6 +109,102 @@ test('B8S14 EdgeOne 页面状态区区分覆盖/确认/查询记录并展示保�
   assert.match(text, /覆盖 1\/1/)
   assert.match(text, /已生效/)
   assert.match(text, /过渡保护：198\.51\.100\.0\/24/)
+})
+
+test('I11-03 两页按同一证据区分版本查询、确认、过渡及生效', async () => {
+  const complete = { target_id: 1, target_key: 'tc_cvm\u0000ap-guangzhou\u0000sg-a', complete: true, reasons: [] }
+  const incomplete = { ...complete, complete: false, reasons: ['s1_uncovered'] }
+  const previous = { last_query_at: '2026-12-08T05:00:00Z', coverage: [complete] }
+  const pending = { ...previous, pending_version: 'v2', transition_pending_version: 'v2' }
+  const accepted = { confirmation_state: 'accepted', confirmation_request_id: 'req-v2' }
+  const unknown = { confirmation_state: 'unknown' }
+  const localOnly = { current_version: '', transition_base_version: 'v1', transition_pending_version: 'v2' }
+  const queryError = { last_query_error: 'EdgeOne 查询失败' }
+  const cases = [
+    ['new-process', { current_version: '' }, '尚未查询'],
+    ['no-pending', previous, '无待更新版本'],
+    ['first-query-failed', { current_version: '', ...queryError }, '查询失败，暂无可用版本信息'],
+    ['stale-observation', { ...pending, ...queryError }, '查询失败，显示上次结果'],
+    ['incomplete', { ...pending, coverage: [incomplete] }, '有新版本待确认'],
+    ['complete-from-unknown-version', pending, '有新版本待确认'],
+    ['accepted', { ...pending, ...accepted }, '已确认，等待生效'],
+    ['changed-on-recheck', { ...pending, pending_version: 'v3', last_confirmation_error: '发送前重查发现变化，本轮未发送' }, '有新版本待确认'],
+    ['unknown', { ...pending, ...unknown }, '确认结果未知'],
+    ['restarted-unknown', { ...localOnly, ...unknown }, '确认结果未知'],
+    ['rejected', { ...pending, last_confirmation_error: '确认未执行或服务端明确拒绝，允许下一轮重试' }, '有新版本待确认'],
+    ['not-sent', { ...pending, last_confirmation_error: '确认未发送' }, '有新版本待确认'],
+    ['restarted-tracking', localOnly, '正在追踪版本 v2'],
+    ['effective', { ...previous, current_version: 'v2', actual_effective: true }, '已生效'],
+    ['restarted-after-effect', { ...previous, current_version: 'v2' }, '无待更新版本'],
+    ['waiting-without-diagnostic', { ...previous, pending_version: 'v2' }, '有新版本待确认'],
+    ['pending-disappeared', { ...previous, ...accepted, transition_pending_version: 'v2' }, '已确认，等待生效'],
+    ['old-accepted', { ...pending, ...accepted, pending_version: 'v3' }, '有新版本待确认'],
+    ['old-unknown', { ...pending, ...unknown, pending_version: 'v3' }, '有新版本待确认'],
+    ['accepted-with-query-failure', { ...pending, ...accepted, ...queryError }, '已确认，等待生效'],
+  ]
+  const sites = cases.map(([zone_id, extra]) => site({ zone_id, ...extra }))
+  const request = dashboardRequest(baseStatus({}).address_preflight, sites)
+  const edge = mount('views/EdgeOne.vue', request)
+  const dash = mount('views/Dashboard.vue', request)
+  await edge.mounted()
+  await dash.mounted()
+  await dash.s.fetchEdgeStatus()
+  const edgeView = edge.inspect(), dashView = dash.inspect()
+  const content = (view, id) => view.nodes.filter(n => n.props?.['data-testid'] === id).map(n => n.children)
+  const expected = cases.map(([, , label]) => label)
+  assert.deepEqual(content(edgeView, 'edge-site-status'), expected)
+  assert.deepEqual(content(dashView, 'edge-site-status'), expected)
+  assert.deepEqual(content(dashView, 'edge-site-observation'), content(edgeView, 'edge-site-observation'))
+  assert.deepEqual(content(dashView, 'edge-coverage-summary'), content(edgeView, 'edge-coverage-summary'))
+  assert.equal(content(edgeView, 'edge-coverage-summary')[1], '最近一次可用覆盖 1/1')
+  assert.match(content(edgeView, 'edge-coverage-summary')[5], /1\/1.*无法判断该覆盖是否对应待更新版本/)
+  for (const { text } of [edgeView, dashView]) {
+    assert.match(text, /old-accepted 有新版本待确认.*待更新版本 v3.*v2 的本机确认记录：已确认，等待生效/)
+    assert.match(text, /old-unknown 有新版本待确认.*待更新版本 v3.*v2 的本机确认记录：确认结果未知/)
+    assert.match(text, /accepted-with-query-failure 已确认，等待生效.*最近成功查询.*查询失败，显示上次结果/)
+    assert.doesNotMatch(text, /查询错误：\s*无|待更新版本 未知|即将确认/)
+  }
+})
+
+test('I11-03 查询与确认证据只在 EdgeOne 的折叠区提供，轮询继续使用现有 GET', async () => {
+  const observed = { last_query_at: '2026-12-08T05:00:00Z', last_query_request_id: 'req-query', pending_version: 'v3' }
+  const sites = [
+    site({ ...observed, actual_confirmed: true, last_confirmation_error: '发送前重查发现变化，本轮未发送',
+      confirmation_state: 'accepted', confirmation_request_id: 'req-confirm-v2', transition_pending_version: 'v2',
+      transition_updated_at: observed.last_query_at, protected_cidrs: ['198.51.100.0/24'], transition_error: '读取过渡保护失败' }),
+    site({ ...observed, zone_id: 'zone-b', actual_confirmed: false, last_query_error: '读取版本失败' }),
+    site({ ...observed, zone_id: 'zone-c', actual_confirmed: null }),
+  ]
+  const request = dashboardRequest(baseStatus({}).address_preflight, sites)
+  const edge = mount('views/EdgeOne.vue', request)
+  const dash = mount('views/Dashboard.vue', request)
+  await edge.mounted()
+  await dash.mounted()
+  await dash.s.fetchStatus()
+  const edgeView = edge.inspect(), dashView = dash.inspect()
+  const details = edgeView.nodes.filter(n => n.props?.['data-testid'] === 'edge-site-details')
+  assert.equal(details.length, 3)
+  assert.ok(details.every(n => n.type === 'details' && !Object.hasOwn(n.props || {}, 'open')))
+  assert.ok(details.every(n => n.children[0].type === 'summary' && !n.children[0].props?.onClick))
+  assert.match(edgeView.text, /最近确认诊断：发送前重查发现变化，本轮未发送/)
+  assert.match(edgeView.text, /查询错误：读取版本失败/)
+  assert.match(edgeView.text, /查询请求 ID：req-query/)
+  assert.match(edgeView.text, /本机确认请求 ID\s*（v2）\s*：req-confirm-v2/)
+  assert.match(edgeView.text, /过渡记录更新时间：\s*\d.*过渡保护：198\.51\.100\.0\/24.*过渡记录错误：读取过渡保护失败/)
+  assert.deepEqual([...edgeView.text.matchAll(/当前版本生效前确认（云端标记）：(是|否|暂无可用值)/g)].map(m => m[1]), ['是', '否', '暂无可用值'])
+  assert.match(dashView.text, /有新版本待确认/)
+  assert.doesNotMatch(dashView.text, /查询与确认说明|最近确认诊断|云端标记|req-confirm|198\.51\.100/)
+  assert.equal(dashView.nodes.find(n => n.props?.href === '#/edgeone')?.props.tag, 'a')
+
+  for (const page of [edge, dash]) {
+    assert.ok(page.calls.every(([, options]) => !options?.method || options.method === 'GET'))
+    const requestCount = page.calls.filter(([url]) => url === '/api/edgeone/status').length
+    assert.equal(requestCount, 1)
+    const [timer] = page.intervals.values()
+    assert.equal(timer.ms, 5000)
+    await timer.fn()
+    assert.deepEqual(page.calls.filter(([url]) => url === '/api/edgeone/status'), [['/api/edgeone/status'], ['/api/edgeone/status']])
+  }
 })
 
 test('I11-02 两页共用物理目标覆盖摘要，EdgeOne 明细分别展示每个目标的状态与原因', async () => {
@@ -155,10 +251,10 @@ test('I11-02 两页共用物理目标覆盖摘要，EdgeOne 明细分别展示�
   ])
   assert.deepEqual(summary(dashView), summary(edgeView))
   assert.doesNotMatch(dashView.text, /逐目标覆盖|sg-a|future_reason/)
-  const details = edgeView.nodes.filter(n => n.type === 'details')
+  const details = edgeView.nodes.filter(n => n.props?.['data-testid'] === 'edge-target-coverage')
   assert.equal(details.length, 3, '只有接口返回目标行的站点有展开入口')
   assert.ok(details.every(n => !Object.hasOwn(n.props || {}, 'open')), '各站点的明细默认折叠')
-  const rows = edgeView.nodes.filter(n => n.type === 'li')
+  const rows = edgeView.nodes.filter(n => n.props?.['data-testid'] === 'edge-target-coverage-row')
   assert.deepEqual(rows.map(n => n.children[0].children), [
     '腾讯云CVM · ap-guangzhou · sg-a · 目标记录 #11 · 安全组，规则影响组内关联实例',
     '腾讯云轻量云 · ap-guangzhou · lhins-b · 目标记录 #12 · 实例',
@@ -188,7 +284,7 @@ test('I11-02 目标列表缺项或物理身份已变更时保留证据行，按�
   })
   await e.mounted()
   const { nodes, text } = e.inspect()
-  assert.deepEqual(nodes.filter(n => n.type === 'li').map(n => n.children[0].children), [
+  assert.deepEqual(nodes.filter(n => n.props?.['data-testid'] === 'edge-target-coverage-row').map(n => n.children[0].children), [
     '目标记录 #11 · 目标未在当前云资源列表中找到',
     '目标记录 #12 · 目标未在当前云资源列表中找到',
   ])

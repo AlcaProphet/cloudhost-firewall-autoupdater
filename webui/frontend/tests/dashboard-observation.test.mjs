@@ -21,7 +21,8 @@ function evaluate(source, request = async () => ({})) {
     if (name === 'vue-router') return { useRouter: () => ({ push() {} }) }
     if (name === 'naive-ui') return { ...Object.fromEntries(['NCard','NGrid','NGi','NButton','NAlert','NTooltip','NSpace'].map(name => [name, { name }])), useMessage: () => ({}) }
     if (name.endsWith('/api')) return { request }
-    if (name === '../edgeoneCoverage') return evaluate(readFileSync(`${root}/src/edgeoneCoverage.ts`, 'utf8'))
+    if (name.endsWith('/edgeoneCoverage')) return evaluate(readFileSync(`${root}/src/edgeoneCoverage.ts`, 'utf8'))
+    if (name === '../edgeoneStatus') return evaluate(readFileSync(`${root}/src/edgeoneStatus.ts`, 'utf8'))
     if (name.endsWith('useSettings')) return { useSettings: () => ({ refresh: async () => {}, tcReady: vue.ref(true), aliReady: vue.ref(true) }) }
     throw new Error(name)
   } })

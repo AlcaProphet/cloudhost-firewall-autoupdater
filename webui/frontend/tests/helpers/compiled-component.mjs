@@ -37,6 +37,7 @@ export function mount(path, request = async () => ({}), options = {}) {
     if (name.endsWith('useSettings')) return { useSettings: () => ({ refresh: options.refresh || (async () => {}), tcReady: vue.ref(true), aliReady: vue.ref(true), applyTheme() {}, setTheme() {}, theme: vue.ref('light') }) }
     if (name.endsWith('useDryRun')) return evaluate(read('composables/useDryRun.ts'))
     if (name.endsWith('/edgeoneCoverage')) return evaluate(read('edgeoneCoverage.ts'))
+    if (name.endsWith('/edgeoneStatus')) return evaluate(read('edgeoneStatus.ts'))
     if (name.endsWith('useZones')) return { useZones: () => ({ load: async () => calls.push(['zones']), regionOptions: () => [] }) }
     if (name.endsWith('useScannedResources')) return { useScannedResources: () => ({ load: async ct => calls.push(['scanned', ct]), scan: async () => null, clear: async () => {}, resourceOptions: () => [], resourcesOf: () => [] }) }
     if (name.endsWith('constants')) return evaluate(read('constants.ts'))

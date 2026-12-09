@@ -6,8 +6,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from '../api'
 import { useSettings } from '../composables/useSettings'
-import { coverageSummary } from '../edgeoneCoverage'
-import type { EdgeOneSiteStatus, EdgeOneStatus, SourceStatus, SyncStatus } from '../types'
+import { summarizeEdgeOneSite } from '../edgeoneStatus'
+import type { EdgeOneStatus, SourceStatus, SyncStatus } from '../types'
 
 const status = ref<SyncStatus>({
   running: false,
@@ -21,6 +21,7 @@ const status = ref<SyncStatus>({
 })
 const edgeStatus = ref<EdgeOneStatus | null>(null)
 const edgeStatusError = ref('')
+const edgeSites = computed(() => (edgeStatus.value?.sites || []).map(site => ({ zone: site.zone_id, summary: summarizeEdgeOneSite(site) })))
 const switching = ref(false) // 开关请求 loading
 const stats = ref({ targets: 0, rules: 0 })
 const showGuide = ref(false) // 首次使用引导条
@@ -109,17 +110,6 @@ function outcomeLabel(value: string | undefined): string {
     case 'incomplete': return '数据不足'
     default: return '暂无结果'
   }
-}
-
-function confirmationLabel(st: EdgeOneSiteStatus): string {
-  if (st.actual_effective) return '已生效'
-  if (st.confirmation_state === 'accepted') return '已确认，等待生效'
-  if (st.confirmation_state === 'unknown') return '结果未知'
-  return '待确认'
-}
-
-function versionLabel(value: string): string {
-  return value || '未知'
 }
 
 // 清理观察独立于累计操作；历史、估计和未知都不能作为完整当前残留。
@@ -332,28 +322,26 @@ onUnmounted(() => {
     </NGrid>
 
     <NCard title="EdgeOne 站点状态" style="margin-top: 16px" size="small">
+      <template v-if="status.edgeone?.enabled && edgeSites.length" #header-extra>
+        <NButton tag="a" href="#/edgeone" size="large">查看站点详情</NButton>
+      </template>
       <NAlert v-if="edgeStatusError" type="error" :show-icon="false" style="margin-bottom: 12px" data-testid="edge-status-error">
         读取站点状态失败：{{ edgeStatusError }}<span v-if="edgeStatus">（以下为最近一次成功记录）</span>
       </NAlert>
       <div v-if="!status.edgeone?.enabled" style="color: #888">EdgeOne 回源未启用，暂无站点运行状态。</div>
       <div v-else-if="!edgeStatus && !edgeStatusError" style="color: #888">暂无站点运行状态记录。</div>
       <div v-else-if="edgeStatus">
-        <div v-for="st in edgeStatus.sites" :key="st.zone_id" style="border-bottom: 1px solid #eee; padding: 8px 0">
-          <div style="font-family: monospace; font-weight: 600">{{ st.zone_id }}</div>
+        <div v-for="{ zone, summary } in edgeSites" :key="zone" data-testid="edge-site" style="border-bottom: 1px solid #eee; padding: 8px 0">
+          <div style="font-family: monospace; font-weight: 600">{{ zone }}</div>
           <div style="font-size: 14px; line-height: 1.8">
-            当前版本 <b>{{ versionLabel(st.current_version) }}</b>，
-            待更新版本 <b>{{ versionLabel(st.pending_version) }}</b>；
-            <span v-if="!st.pending_version && st.transition_pending_version">
-              正在追踪版本 <b>{{ st.transition_pending_version }}</b>；
-            </span>
-            最近查询：{{ st.last_query_at ? new Date(st.last_query_at).toLocaleString() : '暂无记录' }}
-          </div>
-          <div style="font-size: 14px; line-height: 1.8">
-            <span data-testid="edge-coverage-summary">{{ coverageSummary(st) }}</span>；确认：<b>{{ confirmationLabel(st) }}</b>
-            <span v-if="st.last_query_error">；查询错误：{{ st.last_query_error }}</span>
+            <b data-testid="edge-site-status">{{ summary.label }}</b>
+            <div data-testid="edge-site-observation">{{ summary.versionAndQuery }}</div>
+            <div v-if="summary.queryNotice">{{ summary.queryNotice }}</div>
+            <div v-if="summary.localRecord">{{ summary.localRecord }}</div>
+            <div data-testid="edge-coverage-summary">{{ summary.coverage }}</div>
           </div>
         </div>
-        <div v-if="edgeStatus.sites.length === 0" style="color: #888">暂无站点运行状态记录。</div>
+        <div v-if="edgeSites.length === 0" style="color: #888">暂无站点运行状态记录。</div>
       </div>
     </NCard>
   </div>

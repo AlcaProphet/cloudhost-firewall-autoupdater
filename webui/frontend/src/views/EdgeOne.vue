@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// EdgeOne 回源模块：站点配置与目标绑定（Build8 Step 13）。
-// 运行状态、版本与确认信息由 Step 14 接入；本页只消费 Step 2～4 配置合同。
+// EdgeOne 回源的站点配置、目标绑定及只读运行状态。
 import {
   NAlert, NButton, NCard, NForm, NFormItem, NInput, NModal, NSelect, NSpace, NSwitch, NTag, useMessage,
 } from 'naive-ui'
@@ -9,7 +8,8 @@ import LighthouseBindingHints from '../components/LighthouseBindingHints.vue'
 import EdgeOneCleanup from '../components/EdgeOneCleanup.vue'
 import { request } from '../api'
 import { cloudLabelMap } from '../constants'
-import { coverageSummary, targetCoverageLabel, targetCoverageReasons } from '../edgeoneCoverage'
+import { targetCoverageLabel, targetCoverageReasons } from '../edgeoneCoverage'
+import { summarizeEdgeOneSite } from '../edgeoneStatus'
 import type { EdgeOneSite, EdgeOneSiteStatus, EdgeOneStatus, TargetConfig } from '../types'
 
 const message = useMessage()
@@ -98,21 +98,15 @@ async function loadStatus() {
   }
 }
 
-const statusSites = computed(() => edgeStatus.value?.sites || [])
-
-function confirmationLabel(st: EdgeOneSiteStatus): string {
-  if (st.actual_effective) return '已生效'
-  if (st.confirmation_state === 'accepted') return '已确认，等待生效'
-  if (st.confirmation_state === 'unknown') return '结果未知'
-  return '待确认'
-}
-
-function versionLabel(value: string): string {
-  return value || '未知'
-}
+const statusSites = computed(() => (edgeStatus.value?.sites || []).map(site => ({ site, summary: summarizeEdgeOneSite(site) })))
 
 function timeLabel(value: string | null): string {
   return value ? new Date(value).toLocaleString() : '暂无记录'
+}
+
+function currentVersionConfirmationLabel(value: boolean | null): string {
+  if (typeof value !== 'boolean') return '暂无可用值'
+  return value ? '是' : '否'
 }
 
 async function loadSites() {
@@ -321,35 +315,42 @@ onMounted(async () => {
       </NAlert>
       <div v-if="statusSites.length === 0 && !statusError" style="color: #888">暂无站点运行状态记录。</div>
       <NSpace v-if="statusSites.length" vertical size="large">
-        <div v-for="st in statusSites" :key="st.zone_id" style="border-bottom: 1px solid #eee; padding-bottom: 10px">
+        <div v-for="{ site: st, summary } in statusSites" :key="st.zone_id" data-testid="edge-site" style="border-bottom: 1px solid #eee; padding-bottom: 10px">
           <div style="font-family: monospace; font-weight: 600">{{ st.zone_id }}</div>
           <div style="font-size: 14px; line-height: 1.9">
-            当前版本 <b>{{ versionLabel(st.current_version) }}</b>，
-            待更新版本 <b>{{ versionLabel(st.pending_version) }}</b>；
-            <span v-if="!st.pending_version && st.transition_pending_version">
-              正在追踪版本 <b>{{ st.transition_pending_version }}</b>；
-            </span>
-            最近查询 {{ timeLabel(st.last_query_at) }}。
+            <b data-testid="edge-site-status">{{ summary.label }}</b>
+            <div data-testid="edge-site-observation">{{ summary.versionAndQuery }}</div>
+            <div v-if="summary.queryNotice">{{ summary.queryNotice }}</div>
+            <div v-if="summary.localRecord">{{ summary.localRecord }}</div>
+            <div data-testid="edge-coverage-summary">{{ summary.coverage }}</div>
           </div>
-          <div style="font-size: 14px; line-height: 1.9">
-            <span data-testid="edge-coverage-summary">{{ coverageSummary(st) }}</span>；确认：<b>{{ confirmationLabel(st) }}</b>；
-            查询错误：{{ st.last_query_error || '无' }}。
-          </div>
-          <details v-if="st.coverage?.length" class="target-coverage">
+          <details class="site-evidence" data-testid="edge-site-details">
+            <summary>查询与确认说明</summary>
+            <ul>
+              <li>正式同步验证全部绑定目标的覆盖、重查版本与网段并通过最终检查后，才会发送自动确认。</li>
+              <li v-if="st.confirmation_state === 'unknown'">同一版本和网段的确认结果未知时，只会只读复查。</li>
+              <li v-if="summary.label === '无待更新版本'">若刚完成换版，服务重启后会清除本机的「已生效」标记。</li>
+              <li v-if="st.last_query_error">查询错误：{{ st.last_query_error }}</li>
+              <li v-if="st.last_query_request_id">查询请求 ID：{{ st.last_query_request_id }}</li>
+              <li v-if="st.confirmation_request_id">
+                本机确认请求 ID<span v-if="st.transition_pending_version">（{{ st.transition_pending_version }}）</span>：{{ st.confirmation_request_id }}
+              </li>
+              <li v-if="st.last_confirmation_error">最近确认诊断：{{ st.last_confirmation_error }}</li>
+              <li>当前版本生效前确认（云端标记）：{{ currentVersionConfirmationLabel(st.actual_confirmed) }}</li>
+              <li v-if="st.transition_updated_at">过渡记录更新时间：{{ timeLabel(st.transition_updated_at) }}</li>
+              <li v-if="st.protected_cidrs?.length">过渡保护：{{ st.protected_cidrs.join(', ') }}</li>
+              <li v-if="st.transition_error">过渡记录错误：{{ st.transition_error }}</li>
+            </ul>
+          </details>
+          <details v-if="st.coverage?.length" class="target-coverage" data-testid="edge-target-coverage">
             <summary>逐目标覆盖</summary>
             <ul>
-              <li v-for="item in st.coverage" :key="item.target_key">
+              <li v-for="item in st.coverage" :key="item.target_key" data-testid="edge-target-coverage-row">
                 <div>{{ coverageTargetLabel(item) }}</div>
                 <div><b>{{ targetCoverageLabel(item) }}</b><span v-for="reason in targetCoverageReasons(item)" :key="reason"> · {{ reason }}</span></div>
               </li>
             </ul>
           </details>
-          <div v-if="st.protected_cidrs?.length" style="font-size: 14px">
-            过渡保护：{{ st.protected_cidrs.join(', ') }}
-          </div>
-          <div v-if="st.transition_error" style="font-size: 14px; color: #d03050">
-            过渡记录：{{ st.transition_error }}
-          </div>
         </div>
       </NSpace>
     </NCard>
@@ -399,18 +400,18 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.target-coverage {
+.target-coverage, .site-evidence {
   margin: 4px 0;
 }
-.target-coverage summary {
+.target-coverage summary, .site-evidence summary {
   cursor: pointer;
   width: fit-content;
 }
-.target-coverage ul {
+.target-coverage ul, .site-evidence ul {
   margin: 4px 0;
   padding-inline-start: 20px;
 }
-.target-coverage li {
+.target-coverage li, .site-evidence li {
   padding: 4px 0;
   overflow-wrap: anywhere;
 }
