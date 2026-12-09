@@ -36,9 +36,10 @@ export function mount(path, request = async () => ({}), options = {}) {
     if (name.endsWith('/api')) return { ...(apiModule ||= evaluate(read('api.ts'))), request: observedRequest }
     if (name.endsWith('useSettings')) return { useSettings: () => ({ refresh: options.refresh || (async () => {}), tcReady: vue.ref(true), aliReady: vue.ref(true), applyTheme() {}, setTheme() {}, theme: vue.ref('light') }) }
     if (name.endsWith('useDryRun')) return evaluate(read('composables/useDryRun.ts'))
+    if (name.endsWith('/edgeoneCoverage')) return evaluate(read('edgeoneCoverage.ts'))
     if (name.endsWith('useZones')) return { useZones: () => ({ load: async () => calls.push(['zones']), regionOptions: () => [] }) }
     if (name.endsWith('useScannedResources')) return { useScannedResources: () => ({ load: async ct => calls.push(['scanned', ct]), scan: async () => null, clear: async () => {}, resourceOptions: () => [], resourcesOf: () => [] }) }
-    if (name.endsWith('constants')) return { cloudLabelMap: {}, cloudOptions: [], resourceIdHint: () => '' }
+    if (name.endsWith('constants')) return evaluate(read('constants.ts'))
     if (name.endsWith('.vue')) return { __esModule: true, default: { name: name.split('/').pop().replace('.vue', '') } }
     throw new Error(`未预期依赖：${name}`)
   }

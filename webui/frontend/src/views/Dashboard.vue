@@ -6,6 +6,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { request } from '../api'
 import { useSettings } from '../composables/useSettings'
+import { coverageSummary } from '../edgeoneCoverage'
 import type { EdgeOneSiteStatus, EdgeOneStatus, SourceStatus, SyncStatus } from '../types'
 
 const status = ref<SyncStatus>({
@@ -115,13 +116,6 @@ function confirmationLabel(st: EdgeOneSiteStatus): string {
   if (st.confirmation_state === 'accepted') return '已确认，等待生效'
   if (st.confirmation_state === 'unknown') return '结果未知'
   return '待确认'
-}
-
-function coverageLabel(st: EdgeOneSiteStatus): string {
-  if (!st.coverage?.length) return '暂无覆盖记录'
-  const complete = st.coverage.filter(item => item.complete).length
-  const reasons = [...new Set(st.coverage.flatMap(item => item.reasons || []))]
-  return `覆盖 ${complete}/${st.coverage.length}${reasons.length ? `；${reasons.join(', ')}` : ''}`
 }
 
 function versionLabel(value: string): string {
@@ -355,7 +349,7 @@ onUnmounted(() => {
             最近查询：{{ st.last_query_at ? new Date(st.last_query_at).toLocaleString() : '暂无记录' }}
           </div>
           <div style="font-size: 14px; line-height: 1.8">
-            覆盖：{{ coverageLabel(st) }}；确认：<b>{{ confirmationLabel(st) }}</b>
+            <span data-testid="edge-coverage-summary">{{ coverageSummary(st) }}</span>；确认：<b>{{ confirmationLabel(st) }}</b>
             <span v-if="st.last_query_error">；查询错误：{{ st.last_query_error }}</span>
           </div>
         </div>

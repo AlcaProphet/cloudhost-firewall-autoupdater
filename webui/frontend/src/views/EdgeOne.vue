@@ -8,6 +8,8 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import LighthouseBindingHints from '../components/LighthouseBindingHints.vue'
 import EdgeOneCleanup from '../components/EdgeOneCleanup.vue'
 import { request } from '../api'
+import { cloudLabelMap } from '../constants'
+import { coverageSummary, targetCoverageLabel, targetCoverageReasons } from '../edgeoneCoverage'
 import type { EdgeOneSite, EdgeOneSiteStatus, EdgeOneStatus, TargetConfig } from '../types'
 
 const message = useMessage()
@@ -30,8 +32,9 @@ const edgeStatus = ref<EdgeOneStatus | null>(null)
 const statusError = ref('')
 
 const edgeEnabled = computed(() => settings.value.edgeone_enabled === 'true')
+const targetsByID = computed(() => new Map(targets.value.map(target => [target.id, target])))
 const targetOptions = computed(() => targets.value.map(t => ({
-  label: `${t.cloud_type} · ${t.region} · ${t.resource_id}`,
+  label: targetLabel(t.id, t),
   value: t.id,
 })))
 
@@ -42,9 +45,23 @@ const familyOptions = [
   { label: '双栈', value: 'dual' },
 ]
 
-function targetLabel(id: number): string {
-  const t = targets.value.find(item => item.id === id)
-  return t ? `${t.cloud_type} · ${t.region} · ${t.resource_id}` : `#${id}`
+function targetLabel(id: number, target = targetsByID.value.get(id)): string {
+  const record = `目标记录 #${id}`
+  return target
+    ? `${cloudLabelMap[target.cloud_type] || target.cloud_type} · ${target.region} · ${target.resource_id} · ${record}`
+    : record
+}
+
+function coverageTargetLabel(item: EdgeOneSiteStatus['coverage'][number]): string {
+  const target = targetsByID.value.get(item.target_id)
+  // 目标列表和站点状态独立读取，不能把某个物理目标的证明挂到已改绑的记录上。
+  if (!target || [target.cloud_type, target.region, target.resource_id].map(value => value.trim()).join('\u0000') !== item.target_key) {
+    return `目标记录 #${item.target_id} · 目标未在当前云资源列表中找到`
+  }
+  const scope = target.cloud_type === 'tc_cvm' || target.cloud_type === 'ali_ecs'
+    ? '安全组，规则影响组内关联实例'
+    : '实例'
+  return `${targetLabel(item.target_id, target)} · ${scope}`
 }
 
 async function loadAll() {
@@ -69,6 +86,7 @@ async function loadAll() {
 }
 
 async function loadStatus() {
+  if (!pageActive) return
   const sequence = ++statusSequence
   try {
     const data = await request<EdgeOneStatus>('/api/edgeone/status')
@@ -87,14 +105,6 @@ function confirmationLabel(st: EdgeOneSiteStatus): string {
   if (st.confirmation_state === 'accepted') return '已确认，等待生效'
   if (st.confirmation_state === 'unknown') return '结果未知'
   return '待确认'
-}
-
-function coverageLabel(st: EdgeOneSiteStatus): string {
-  if (!st.coverage?.length) return '暂无覆盖记录'
-  const complete = st.coverage.filter(item => item.complete).length
-  const reasons = [...new Set(st.coverage.flatMap(item => item.reasons || []))]
-  const suffix = reasons.length ? `；${reasons.join(', ')}` : ''
-  return `覆盖 ${complete}/${st.coverage.length}${suffix}`
 }
 
 function versionLabel(value: string): string {
@@ -307,10 +317,10 @@ onMounted(async () => {
 
     <NCard title="站点运行状态" size="small" style="margin-top: 16px">
       <NAlert v-if="statusError" type="error" :show-icon="false" style="margin-bottom: 12px">
-        读取站点状态失败：{{ statusError }}
+        读取站点状态失败：{{ statusError }}<span v-if="edgeStatus">（以下为最近一次成功记录）</span>
       </NAlert>
-      <div v-if="statusSites.length === 0" style="color: #888">暂无站点运行状态记录。</div>
-      <NSpace v-else vertical size="large">
+      <div v-if="statusSites.length === 0 && !statusError" style="color: #888">暂无站点运行状态记录。</div>
+      <NSpace v-if="statusSites.length" vertical size="large">
         <div v-for="st in statusSites" :key="st.zone_id" style="border-bottom: 1px solid #eee; padding-bottom: 10px">
           <div style="font-family: monospace; font-weight: 600">{{ st.zone_id }}</div>
           <div style="font-size: 14px; line-height: 1.9">
@@ -322,9 +332,18 @@ onMounted(async () => {
             最近查询 {{ timeLabel(st.last_query_at) }}。
           </div>
           <div style="font-size: 14px; line-height: 1.9">
-            覆盖：{{ coverageLabel(st) }}；确认：<b>{{ confirmationLabel(st) }}</b>；
+            <span data-testid="edge-coverage-summary">{{ coverageSummary(st) }}</span>；确认：<b>{{ confirmationLabel(st) }}</b>；
             查询错误：{{ st.last_query_error || '无' }}。
           </div>
+          <details v-if="st.coverage?.length" class="target-coverage">
+            <summary>逐目标覆盖</summary>
+            <ul>
+              <li v-for="item in st.coverage" :key="item.target_key">
+                <div>{{ coverageTargetLabel(item) }}</div>
+                <div><b>{{ targetCoverageLabel(item) }}</b><span v-for="reason in targetCoverageReasons(item)" :key="reason"> · {{ reason }}</span></div>
+              </li>
+            </ul>
+          </details>
           <div v-if="st.protected_cidrs?.length" style="font-size: 14px">
             过渡保护：{{ st.protected_cidrs.join(', ') }}
           </div>
@@ -378,3 +397,21 @@ onMounted(async () => {
     </NModal>
   </div>
 </template>
+
+<style scoped>
+.target-coverage {
+  margin: 4px 0;
+}
+.target-coverage summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.target-coverage ul {
+  margin: 4px 0;
+  padding-inline-start: 20px;
+}
+.target-coverage li {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+</style>

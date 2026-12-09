@@ -64,7 +64,7 @@ test('B8S14 仪表盘展示两侧启用/到期和四类站点确认状态', asyn
   assert.match(text, /结果未知/)
   assert.match(text, /已确认，等待生效/)
   assert.match(text, /已生效/)
-  assert.match(text, /暂无覆盖记录/)
+  assert.match(text, /暂无可显示的目标覆盖记录/)
   assert.match(text, /最近查询：暂无记录/)
 })
 
@@ -109,6 +109,132 @@ test('B8S14 EdgeOne 页面状态区区分覆盖/确认/查询记录并展示保�
   assert.match(text, /覆盖 1\/1/)
   assert.match(text, /已生效/)
   assert.match(text, /过渡保护：198\.51\.100\.0\/24/)
+})
+
+test('I11-02 两页共用物理目标覆盖摘要，EdgeOne 明细分别展示每个目标的状态与原因', async () => {
+  const targets = [
+    { id: 11, cloud_type: 'tc_cvm', region: 'ap-guangzhou', resource_id: 'sg-a' },
+    { id: 12, cloud_type: 'tc_lighthouse', region: 'ap-guangzhou', resource_id: 'lhins-b' },
+    { id: 13, cloud_type: 'ali_swas', region: 'cn-hangzhou', resource_id: 'swas-c' },
+    { id: 14, cloud_type: 'tc_cvm', region: 'ap-guangzhou', resource_id: 'sg-a' },
+  ]
+  const complete = { target_id: 11, target_key: 'tc_cvm\u0000ap-guangzhou\u0000sg-a', complete: true, reasons: [] }
+  const incomplete = {
+    target_id: 12, target_key: 'tc_lighthouse\u0000ap-guangzhou\u0000lhins-b', complete: false,
+    reasons: ['s1_uncovered', 'compression_unverified', 'future_reason'],
+  }
+  const missing = { target_id: 13, target_key: 'ali_swas\u0000cn-hangzhou\u0000swas-c', complete: false, reasons: ['no_coverage'] }
+  const sites = [
+    site({ target_ids: [11, 12, 13], pending_version: 'v2', coverage: [complete, incomplete, missing] }),
+    site({ zone_id: 'zone-b', target_ids: [14], coverage: [{ ...complete, target_id: 14 }] }),
+    site({ zone_id: 'zone-empty', target_ids: [12] }),
+    site({ zone_id: 'zone-missing', target_ids: [13], coverage: [missing] }),
+  ]
+  const request = async url => {
+    if (url === '/api/settings') return { edgeone_enabled: 'true' }
+    if (url === '/api/targets') return targets
+    if (url === '/api/edgeone/sites') return { sites: [] }
+    return dashboardRequest(baseStatus({}).address_preflight, sites)(url)
+  }
+  const edge = mount('views/EdgeOne.vue', request)
+  const dash = mount('views/Dashboard.vue', request)
+  await edge.mounted()
+  await dash.mounted()
+  await dash.s.fetchEdgeStatus()
+
+  const summary = view => view.nodes
+    .filter(n => n.props?.['data-testid'] === 'edge-coverage-summary')
+    .map(n => n.children)
+  const edgeView = edge.inspect()
+  const dashView = dash.inspect()
+  assert.deepEqual(summary(edgeView), [
+    '最近一次可用覆盖 1/3 · 1 个目标暂无回读证据 · 无法判断该覆盖是否对应待更新版本',
+    '最近一次可用覆盖 1/1',
+    '暂无可显示的目标覆盖记录',
+    '最近一次可用覆盖 0/1 · 1 个目标暂无回读证据',
+  ])
+  assert.deepEqual(summary(dashView), summary(edgeView))
+  assert.doesNotMatch(dashView.text, /逐目标覆盖|sg-a|future_reason/)
+  const details = edgeView.nodes.filter(n => n.type === 'details')
+  assert.equal(details.length, 3, '只有接口返回目标行的站点有展开入口')
+  assert.ok(details.every(n => !Object.hasOwn(n.props || {}, 'open')), '各站点的明细默认折叠')
+  const rows = edgeView.nodes.filter(n => n.type === 'li')
+  assert.deepEqual(rows.map(n => n.children[0].children), [
+    '腾讯云CVM · ap-guangzhou · sg-a · 目标记录 #11 · 安全组，规则影响组内关联实例',
+    '腾讯云轻量云 · ap-guangzhou · lhins-b · 目标记录 #12 · 实例',
+    '阿里云轻量云 · cn-hangzhou · swas-c · 目标记录 #13 · 实例',
+    '腾讯云CVM · ap-guangzhou · sg-a · 目标记录 #14 · 安全组，规则影响组内关联实例',
+    '阿里云轻量云 · cn-hangzhou · swas-c · 目标记录 #13 · 实例',
+  ])
+  assert.deepEqual(rows.map(n => n.children[1].children[0].children), [
+    '最近一次可用覆盖完整', '覆盖不完整', '暂无该目标的回读证据',
+    '最近一次可用覆盖完整', '暂无该目标的回读证据',
+  ])
+  assert.deepEqual(rows[1].children[1].children[1].children.map(n => n.children), [
+    ' · 防火墙回读未覆盖全部所需权限', ' · 压缩规则尚未回读核实', ' · 其他原因（future_reason）',
+  ])
+  assert.doesNotMatch(edgeView.text, /no_coverage|s1_uncovered|同步失败|上次成功时间/)
+  assert.ok([...edge.calls, ...dash.calls].every(([, options]) => !options?.method || options.method === 'GET'))
+})
+
+test('I11-02 目标列表缺项或物理身份已变更时保留证据行，按本地记录 ID 回退', async () => {
+  const coverage = [11, 12].map(id => ({
+    target_id: id, target_key: `tc_cvm\u0000ap-guangzhou\u0000sg-${id}`, complete: true, reasons: [],
+  }))
+  const e = mount('views/EdgeOne.vue', async url => {
+    if (url === '/api/targets') return [{ id: 11, cloud_type: 'tc_cvm', region: 'ap-guangzhou', resource_id: 'sg-different' }]
+    if (url === '/api/edgeone/status') return { sites: [site({ target_ids: [11, 12], coverage })] }
+    return {}
+  })
+  await e.mounted()
+  const { nodes, text } = e.inspect()
+  assert.deepEqual(nodes.filter(n => n.type === 'li').map(n => n.children[0].children), [
+    '目标记录 #11 · 目标未在当前云资源列表中找到',
+    '目标记录 #12 · 目标未在当前云资源列表中找到',
+  ])
+  assert.match(text, /最近一次可用覆盖 2\/2/)
+  assert.doesNotMatch(text, /sg-different|\u0000/)
+})
+
+test('I11-02 云资源管理按本地记录 ID 显示同一物理目标的两条配置', async () => {
+  const targets = [11, 24].map(id => ({ id, cloud_type: 'tc_cvm', region: 'ap-guangzhou', resource_id: 'sg-a' }))
+  const e = mount('views/Targets.vue', async url => url === '/api/targets' ? targets : [])
+  await e.mounted()
+  const table = e.inspect().nodes.find(n => n.type?.name === 'NDataTable')
+  const idColumn = table.props.columns.find(column => column.title === '目标记录 ID')
+  assert.deepEqual(Array.from(table.props.data, idColumn.render), ['#11', '#24'])
+})
+
+test('I11-02 状态刷新失败保留最近结果并标记，恢复后更新，离页后忽略晚到响应和旧回调', async () => {
+  const late = deferred()
+  let result = 'initial'
+  const coverage = [{ target_id: 1, target_key: 'tc_cvm\u0000ap-guangzhou\u0000sg-a', complete: true, reasons: [] }]
+  const e = mount('views/EdgeOne.vue', async url => {
+    if (url !== '/api/edgeone/status') return {}
+    if (result === 'late') return late.promise
+    if (result === 'error') throw new Error('fixture status failed')
+    return { sites: [site({ coverage: result === 'initial' ? coverage : [] })] }
+  })
+  await e.mounted()
+  const [{ fn: poll }] = e.intervals.values()
+  result = 'error'
+  await poll()
+  assert.match(e.inspect().text, /读取站点状态失败：fixture status failed.*以下为最近一次成功记录.*最近一次可用覆盖 1\/1/)
+  result = 'empty'
+  await poll()
+  assert.match(e.inspect().text, /暂无可显示的目标覆盖记录/)
+  assert.doesNotMatch(e.inspect().text, /读取站点状态失败|最近一次可用覆盖 1\/1/)
+
+  result = 'late'
+  const pending = poll()
+  e.unmount()
+  assert.equal(e.intervals.size, 0)
+  late.resolve({ sites: [site({ coverage })] })
+  await pending
+  const requests = e.calls.length
+  await poll()
+  assert.equal(e.calls.length, requests)
+  assert.match(e.inspect().text, /暂无可显示的目标覆盖记录/)
 })
 
 function preflight(state, extra = {}) {

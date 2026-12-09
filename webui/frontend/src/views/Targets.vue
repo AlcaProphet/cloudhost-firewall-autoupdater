@@ -263,7 +263,7 @@ async function testConnection() {
 }
 
 const columns = [
-  { title: '#', key: 'index', render: (_: any, i: number) => i + 1 },
+  { title: '目标记录 ID', key: 'id', render: (row: TargetConfig) => `#${row.id}` },
   { title: '云产品', key: 'cloud_type', render: (row: any) => cloudLabelMap[row.cloud_type] || row.cloud_type },
   { title: '资源ID', key: 'resource_id' },
   { title: '地域', key: 'region' },
@@ -336,7 +336,7 @@ const columns = [
       :auto-focus="false" @after-enter="focusDeleteCancel" @after-leave="afterDeleteLeave"
     >
       <div v-if="pendingDelete" style="overflow-wrap: anywhere; line-height: 1.7">
-        <p>配置 ID：#{{ pendingDelete.id }}</p>
+        <p>目标记录 ID：#{{ pendingDelete.id }}</p>
         <p>云产品：{{ cloudLabelMap[pendingDelete.cloud_type] || pendingDelete.cloud_type }}</p>
         <p>资源 ID：{{ pendingDelete.resource_id }}</p>
         <p>地域：{{ pendingDelete.region }}</p>
